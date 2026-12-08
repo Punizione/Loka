@@ -268,6 +268,7 @@ def plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id:
     melee_preserve=bool(melee_attack_fps_preserve and source_id in MELEE_IDS and target_id in MELEE_IDS)
     reload_preserve=bool(melee_reload_fps_preserve and source_id in MELEE_IDS
                          and target_id not in MELEE_IDS and target_id not in SHOTGUN_IDS)
+    shotgun_match=fps_match and source_id in SHOTGUN_IDS and target_id in SHOTGUN_IDS
     indexes={s.name.lower():i for i,s in enumerate(sources)}
     rows=[];warnings=list(plan.warnings);preserved=list(plan.fps_preserved)
     for row in plan.sequences:
@@ -289,19 +290,29 @@ def plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id:
             preserved.append((row.name,source.name,fps));continue
         if exclude_inspect_fps and source is not None and semantic in _IDLE_HELPER_ACTIONS:
             rows.append(replace(row,fps=round_fps(source.fps),fps_scale=None,preserve_source_fps=True));continue
-        if row.reload_parts or not fps_match or 'LAYER' not in row.activity.upper():
+        shotgun_loop=shotgun_match and semantic=='reload_loop'
+        if row.reload_parts or not fps_match or (not shotgun_loop and 'LAYER' not in row.activity.upper()):
             rows.append(replace(row,fps=round_fps(row.fps)));continue
-        reason=None;source=row.source
+        reason=None
         if source is None:reason='占位动作'
-        elif source.loop:reason='循环动作'
+        elif source.loop and not shotgun_loop:reason='循环动作'
         elif source.frame_count<=1:reason='单帧动作'
         else:
-            source_slot=_official_timing_slot(source,source_profile,indexes.get(source.name.lower(),0))
-            target_slot=(target_profile.slots[row.official_index] if row.official_index is not None else
-                         _official_timing_slot(replace(source,name='__loka_target',original_name=None,
-                                                       activity=row.activity),target_profile,0))
-            source_time=_official_timer_fraction(source_slot,source_profile)
-            target_time=_official_timer_fraction(target_slot,target_profile)
+            timing_source=source
+            activity=row.activity
+            timer_fraction=_official_timer_fraction
+            if shotgun_loop:
+                # Even a borrowed clip uses the output role's timer in both profiles.
+                activity=activity or row.inferred_source_activity or ''
+                timing_source=replace(source,activity=activity)
+                timer_fraction=_slot_duration_fraction
+            source_slot=_official_timing_slot(
+                timing_source,source_profile,indexes.get(source.name.lower(),0),timer_fraction)
+            target_slot=slot or _official_timing_slot(
+                replace(source,name='__loka_target',original_name=None,activity=activity),
+                target_profile,0,timer_fraction)
+            source_time=timer_fraction(source_slot,source_profile)
+            target_time=timer_fraction(target_slot,target_profile)
             if source_time is None:reason='缺少可靠的源官方计时基准'
             elif target_time is None:reason='缺少可靠的目标官方计时基准'
             else:
@@ -329,7 +340,7 @@ def _reload_fps_playback(activity):
             (normalized=='ACT_VM_RELOAD' or normalized.startswith('ACT_VM_RELOAD_')))
 
 
-def _official_timing_slot(source,profile,index):
+def _official_timing_slot(source,profile,index,timer_fraction):
     labels={source.name.lower(),(source.original_name or source.name).lower()}
     activity=_normalized_timing_activity(source.activity)
     named=next((s for s in profile.slots if s.name.lower() in labels and
@@ -340,7 +351,7 @@ def _official_timing_slot(source,profile,index):
     candidates=[s for s in profile.slots if _normalized_timing_activity(s.activity)==activity and not s.unused]
     if not candidates:return None
     # Repeated Activity slots are safe only when their official timers agree.
-    durations={_official_timer_fraction(s,profile) for s in candidates}
+    durations={timer_fraction(s,profile) for s in candidates}
     return candidates[0] if len(durations)==1 and None not in durations else None
 
 
@@ -356,7 +367,14 @@ def _official_timer_fraction(slot,profile):
         if slot.index<1:return None
         slot=profile.slots[slot.index-1]
         if slot.layer:return None
-    if slot.unused or slot.loop or slot.flexible or not slot.end_frame or not slot.fps:return None
+    if slot.loop:return None
+    return _slot_duration_fraction(slot,profile)
+
+
+def _slot_duration_fraction(slot,_profile):
+    """Duration of this slot itself, including independently timed shotgun loops."""
+    if slot is None or slot.unused or slot.flexible or not slot.end_frame or not slot.fps:return None
+    if not math.isfinite(slot.end_frame) or not math.isfinite(slot.fps):return None
     duration=Fraction(str(slot.end_frame))/Fraction(str(slot.fps))
     return duration if math.isfinite(float(duration)) and duration>0 else None
 
