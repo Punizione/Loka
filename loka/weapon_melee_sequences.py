@@ -46,9 +46,10 @@ def _role(source,profile,index):
     for prefix in ('ACT_PRIMARY_VM_','ACT_SECONDARY_VM_','ACT_TERTIARY_VM_','ACT_FOURTH_VM_'):
         if action.startswith(prefix):action='ACT_VM_'+action[len(prefix):];break
     action=action.removeprefix('ACT_VM_');layer=action.endswith('_LAYER');action=action.removesuffix('_LAYER')
+    fallback='' if action=='DEPLOY' and not _extra_activity(activity) else _ACTIONS.get(action,'')
     semantic={'DRAW':'deploy','PRIMARYATTACK':'attack','SHOOT':'attack','HITCENTER':'attack_center',
         'HITLEFT':'attack_left','HITRIGHT':'attack_right','SWINGHARD':'attack_hard',
-        'SECONDARYATTACK':'push','FIDGET':'fidget'}.get(action,_ACTIONS.get(action,''))
+        'SECONDARYATTACK':'push','FIDGET':'fidget'}.get(action,fallback)
     unused=layer and action in ('HITCENTER','HITLEFT','HITRIGHT')
     hidden=action in ('PRIMARYATTACK','SECONDARYATTACK') and not layer
     activity_slots=[s for s in profile.slots if s.activity.upper()==activity]

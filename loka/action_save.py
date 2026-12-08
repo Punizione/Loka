@@ -344,10 +344,7 @@ def save_session(session, *, cancelled=None, on_log=None):
             session.models=next_models
             session.fingerprints=next_fingerprints
             session._inventory=set(next_fingerprints)
-            session.updates.clear()
-            session.assignments.clear()
-            session.removed_sequences.clear()
-            session.timing_overrides.clear()
+            session.discard()
             session._preview_models.clear()
             try:log('动作矫正已保存；恢复备份: '+str(journal.parent))
             except Exception as error:

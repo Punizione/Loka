@@ -100,7 +100,8 @@ def _lex(text):
             i += 1
             result.append(_Token(text[start:i], start, i))
         else:
-            while i < len(text) and not text[i].isspace() and text[i] not in '{}"':
+            while (i < len(text) and not text[i].isspace() and text[i] not in '{}"'
+                   and not text.startswith(('//', '/*'), i)):
                 i += 1
             result.append(_Token(text[start:i], start, i))
     return tuple(result)

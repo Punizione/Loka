@@ -19,6 +19,9 @@ from .action_session import CorrectionModel, CorrectionSession, fingerprint, own
 from .action_preview import PreviewModel
 from .decompiler import MdlDecompiler
 from .fps_values import round_qc_fps
+from .mdl_names import has_unsupported_names
+from .model_status import UnsupportedModelError
+from .qc_preflight import prepare_conversion_qcs
 from .vmodel import copy_include_dependencies, game_search_roots, model_relative_path, read_reference_data
 from .weapon_compile import SUFFIXES, _model_name, capture_animation_semantics, compile_and_fill, validate_compiled_model
 
@@ -230,6 +233,11 @@ class StandaloneCorrectionSession(CorrectionSession):
         metadata = _read_metadata(model)
         if metadata and metadata.get('profile_id') != profile_id:
             raise ValueError('此成品的计时参考属于另一武器配置，请选择 '+str(metadata.get('profile_id'))+'。')
+        raw = model.read_bytes()
+        header = read_reference_data(raw)
+        if has_unsupported_names(raw, header):
+            raise UnsupportedModelError()
+        del raw
         preview = PreviewModel.load(model)
         if preview.data.theModelGroups:
             preview.warnings.append('当前仅预览和编辑本地 sequence；外部 include 动作保留原样并在保存时验证依赖。')
@@ -444,10 +452,18 @@ def _save(session, *, output_dir=None, cancelled=None, on_log=None):
         if dec.mdl_file_data.theModelGroups:
             copy_include_dependencies(str(session.input_path), dec.mdl_file_data,
                                       str(sources), session.options.game_path)
-        qc = Path(result.qc_file)
-        document = _QcDocument(qc)
         original = session._preview_models.get(0) or PreviewModel.load(session.input_path)
-        if [s.name for s in document.sequences] != [s.theName for s in original.data.theSequenceDescs or []]:
+        if [s.theName for s in dec.mdl_file_data.theSequenceDescs or []] != [
+                s.theName for s in original.data.theSequenceDescs or []]:
+            raise ValueError('反编译 sequence 顺位与所载入 MDL 不符，不能安全应用草稿。')
+        model_key = session.input_path.name
+        qc_sources, preflight_repairs = prepare_conversion_qcs([(model_key, dec)])
+        if preflight_repairs:
+            log(f'QC 前置校验修复 {len(preflight_repairs)} 处名称或资源引用。')
+        qc = Path(qc_sources[model_key])
+        expected_names = [s.theName for s in dec.mdl_file_data.theSequenceDescs or []]
+        document = _QcDocument(qc)
+        if [s.name for s in document.sequences] != expected_names:
             raise ValueError('反编译 sequence 顺位与所载入 MDL 不符，不能安全应用草稿。')
         origins = capture_animation_semantics(dec.mdl_file_data, validate_ik_errors=False)
         before_origins = deepcopy(origins)
@@ -475,7 +491,7 @@ def _save(session, *, output_dir=None, cancelled=None, on_log=None):
             old_index=old_indexes[index]
             identity = original.data.theSequenceDescs[old_index]
             donor = original.data.theSequenceDescs[assignments.get(old_index, old_index)]
-            if after.theName != identity.theName or after.theActivityName != identity.theActivityName:
+            if after.theName != expected_names[old_index] or after.theActivityName != identity.theActivityName:
                 raise ValueError('编译动作身份与原始 MDL 槽位不符: '+identity.theName)
             before_events, after_events = donor.theEvents or [], after.theEvents or []
             if len(before_events) != len(after_events) or bool(donor.flags & 1) != bool(after.flags & 1):

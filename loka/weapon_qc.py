@@ -44,7 +44,9 @@ def _tokens(text):
         elif text[i] in '{}':
             result.append(Token(text[i],i,i+1));i+=1
         else:
-            while i<len(text) and not text[i].isspace() and text[i] not in '{}"':i+=1
+            while (i < len(text) and not text[i].isspace() and text[i] not in '{}"'
+                   and not text.startswith(('//', '/*'), i)):
+                i += 1
             result.append(Token(text[start:i],start,i))
     return result
 
