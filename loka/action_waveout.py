@@ -2,6 +2,8 @@
 import ctypes as C
 import sys
 
+from .i18n import tr, tr_noop
+
 
 class _WaveHeader(C.Structure):
     _fields_ = [('data', C.c_void_p), ('length', C.c_uint32),
@@ -18,12 +20,12 @@ class _Voice:
         self.header = _WaveHeader(C.addressof(self.buffer), len(clip.samples), 0, 0, 0, 0, None, 0)
         self.prepared = False
         fmt = C.create_string_buffer(clip.format)
-        _check(api.waveOutOpen(C.byref(self.handle), 0xffffffff, fmt, 0, 0, 0), '打开音频设备')
+        _check(api.waveOutOpen(C.byref(self.handle), 0xffffffff, fmt, 0, 0, 0), tr_noop('打开音频设备'))
 
     def start(self):
-        _check(self.api.waveOutPrepareHeader(self.handle, C.byref(self.header), C.sizeof(self.header)), '准备音频缓冲')
+        _check(self.api.waveOutPrepareHeader(self.handle, C.byref(self.header), C.sizeof(self.header)), tr_noop('准备音频缓冲'))
         self.prepared = True
-        _check(self.api.waveOutWrite(self.handle, C.byref(self.header), C.sizeof(self.header)), '播放音频')
+        _check(self.api.waveOutWrite(self.handle, C.byref(self.header), C.sizeof(self.header)), tr_noop('播放音频'))
 
     def release(self, reset=False):
         if not self.handle.value:
@@ -42,7 +44,7 @@ class _Voice:
 
 def _check(result, operation):
     if result:
-        raise OSError(f'{operation}失败（Windows 音频错误 {result}）')
+        raise OSError(tr('{0}失败（Windows 音频错误 {1}）', tr(operation), result))
 
 
 # In the exceptional case of a driver refusing reset/unprepare, keep buffers
@@ -53,7 +55,7 @@ _retained_voices = []
 class WaveOutput:
     def __init__(self):
         if sys.platform != 'win32':
-            raise OSError('音效预览需要 Windows 音频输出')
+            raise OSError(tr('音效预览需要 Windows 音频输出'))
         self.api = C.WinDLL('winmm')
         self.api.waveOutOpen.argtypes = (C.POINTER(C.c_void_p), C.c_uint32, C.c_void_p, C.c_size_t, C.c_size_t, C.c_uint32)
         for name in ('waveOutPrepareHeader', 'waveOutWrite', 'waveOutUnprepareHeader'):
@@ -70,7 +72,7 @@ class WaveOutput:
         if len(self.voices) >= 32:
             oldest = self.voices[0]
             if not oldest.release(reset=True):
-                raise OSError('音频输出繁忙')
+                raise OSError(tr('音频输出繁忙'))
             self.voices.pop(0)
         voice = _Voice(self.api, clip)
         self.voices.append(voice)

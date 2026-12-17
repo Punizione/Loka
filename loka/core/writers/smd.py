@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Callable
 from ... import __version__
 
+from ..ani import local_bind_poses
 from ..constants import STUDIOHDR_FLAGS_STATIC_PROP
 from ..mdl_data import SourceMdlFileData49, SourceMdlModel
 from ..numfmt import fmt_fixed6, fmt_int, fmt_single_fixed6
@@ -82,22 +83,24 @@ class SmdFile49:
         else:
             self.write_line("  time 0")
 
-        for bone_index, bone in enumerate(self.theMdlFileData.theBones):
+        # Geometry and its bind skeleton share model space. Only the animation
+        # SMD writer compensates for studiomdl's default root rotation.
+        for bone_index, (position, rotation) in enumerate(local_bind_poses(self.theMdlFileData.theBones)):
             self.write_line(
                 "    "
                 + fmt_int(bone_index)
                 + " "
-                + fmt_fixed6(bone.position.x)
+                + fmt_fixed6(position.x)
                 + " "
-                + fmt_fixed6(bone.position.y)
+                + fmt_fixed6(position.y)
                 + " "
-                + fmt_fixed6(bone.position.z)
+                + fmt_fixed6(position.z)
                 + " "
-                + fmt_fixed6(bone.rotation.x)
+                + fmt_fixed6(rotation.x)
                 + " "
-                + fmt_fixed6(bone.rotation.y)
+                + fmt_fixed6(rotation.y)
                 + " "
-                + fmt_fixed6(bone.rotation.z)
+                + fmt_fixed6(rotation.z)
             )
 
         self.write_line("end")

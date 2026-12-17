@@ -9,6 +9,7 @@ import shutil
 import json
 import hashlib
 
+from .i18n import tr, tr_noop
 from .decompiler import DecompileOptions, MdlDecompiler
 from .vmodel import copy_include_dependencies, read_reference_data
 from .vpk import VpkArchive, safe_archive_path
@@ -30,17 +31,33 @@ from .model_status import UNSUPPORTED_MODEL_MESSAGE, UnsupportedModelError
 
 
 UNSUPPORTED_VIEW_MODEL_MESSAGE = UNSUPPORTED_MODEL_MESSAGE
+# The progress bar retains the stage number across language changes.
+CONVERSION_STAGES = {
+    1: tr_noop('1/7 解析 VPK 和来源武器'),
+    2: tr_noop('2/7 完整解包原始内容并创建独立待打包副本'),
+    3: tr_noop('3/7 备份原始 v/w 模型和附属文件'),
+    4: tr_noop('4/7 反编译模型及递归 include 依赖'),
+    5: tr_noop('5/7 校验官方 sequence 顺序与帧/FPS 计划'),
+    6: tr_noop('6/7 转换声音事件及包内 WAV 路径'),
+    7: tr_noop('7/7 处理材质分离与 HUD 映射'),
+    8: tr_noop('8/9 编译、验证并回填目标模型'),
+    9: tr_noop('9/9 封包并验证最终 VPK'),
+}
+
+_UNSUPPORTED_INCLUDE = tr_noop('include 依赖不是受支持的 Source MDL')
 
 
 class UnsupportedViewModelError(UnsupportedModelError):
-    pass
+    def __str__(self):
+        return tr(UNSUPPORTED_VIEW_MODEL_MESSAGE)
 
 
 def _read_conversion_header(raw, path, *, view_model):
     try:
         header = read_reference_data(raw)
     except ValueError as error:
-        if view_model and str(error) == 'include 依赖不是受支持的 Source MDL':
+        # vmodel may still report the canonical source string.
+        if view_model and str(error) in (_UNSUPPORTED_INCLUDE, tr(_UNSUPPORTED_INCLUDE)):
             raise UnsupportedViewModelError() from None
         raise
     if has_unsupported_names(raw, header):
@@ -64,11 +81,13 @@ class PackageInspection:
 
     def resolve_view_model(self, source_pistol_mode='single') -> str:
         if source_pistol_mode not in ('single','dual'):
-            raise ValueError('手枪模型选择无效（仅支持 single/dual）: '+str(source_pistol_mode))
+            raise ValueError(tr('手枪模型选择无效（仅支持 single/dual）: {0}', source_pistol_mode))
         if self.weapon.id != 'pistol':return self.view_models[0]
         mode=source_pistol_mode
         found=next((p for p in self.view_models if p.endswith('/v_dual_pistola.mdl')==(mode=='dual')),None)
-        if found is None:raise ValueError('VPK 未包含所选'+('双持' if mode=='dual' else '单持')+'手枪来源模型')
+        if found is None:
+            raise ValueError(tr('VPK 未包含所选双持手枪来源模型') if mode=='dual'
+                             else tr('VPK 未包含所选单持手枪来源模型'))
         return found
 
     def resolve_world_model(self, source_pistol_mode='single') -> str | None:
@@ -111,6 +130,7 @@ class ConversionOptions:
     melee_attack_fps_preserve: bool = False
     # Melee to firearm only: reload playback keeps the item-loop reference FPS.
     melee_reload_fps_preserve: bool = False
+    remove_decals: bool = False
 
 
 @dataclass
@@ -166,10 +186,10 @@ def _decompile_options(options):
 
 def _validate_processing_options(options):
     if type(options.reload_loop_count) is not int or not 0<=options.reload_loop_count<=999:
-        raise ValueError('换弹 Loop 次数必须为 0–999 的整数')
-    if options.source_pistol_mode not in ('single','dual'):raise ValueError('手枪模型选择无效（仅支持 single/dual）: '+str(options.source_pistol_mode))
-    if options.audio_logic not in ('frequency','balanced','complete'):raise ValueError('音频处理逻辑无效: '+str(options.audio_logic))
-    if options.ik_rule_handling not in ('default','compatible','delete','usesource'):raise ValueError('IK 处理方式无效: '+str(options.ik_rule_handling))
+        raise ValueError(tr('换弹 Loop 次数必须为 0–999 的整数'))
+    if options.source_pistol_mode not in ('single','dual'):raise ValueError(tr('手枪模型选择无效（仅支持 single/dual）: {0}', options.source_pistol_mode))
+    if options.audio_logic not in ('frequency','balanced','complete'):raise ValueError(tr('音频处理逻辑无效: {0}', options.audio_logic))
+    if options.ik_rule_handling not in ('default','compatible','delete','usesource'):raise ValueError(tr('IK 处理方式无效: {0}', options.ik_rule_handling))
 
 
 def _apply_processing_options(qcs,options,log):
@@ -209,24 +229,25 @@ def _apply_nekomdl_buffer_size(qcs, compiler_path):
 def inspect_weapon_package(path: Path) -> PackageInspection:
     path = Path(path).resolve()
     if not path.is_file() or path.suffix.lower() != '.vpk':
-        raise ValueError('请选择存在的 .vpk 文件')
+        raise ValueError(tr('请选择存在的 .vpk 文件'))
     archive = VpkArchive(path, include_all=True)
     found = [w for w in WEAPONS if any(p in archive.entries for p in w.view_models)]
     if not found:
-        raise ValueError('VPK 中未找到支持的枪械或近战 v 模型')
+        raise ValueError(tr('VPK 中未找到支持的枪械或近战 v 模型'))
     if len(found) != 1:
-        raise ValueError('VPK 包含多种武器，无法确定单一来源: ' + '、'.join(w.name for w in found))
+        names = tr('、').join(tr(w.name) for w in found)
+        raise ValueError(tr('VPK 包含多种武器，无法确定单一来源: {0}', names))
     weapon = found[0]
     views = tuple(p for p in weapon.view_models if p in archive.entries)
     worlds = tuple(p for p in weapon.world_models if p in archive.entries)
     if weapon.id=='pistol':
         singles=[p for p in views if not p.endswith('/v_dual_pistola.mdl')]
-        if len(singles)>1:raise ValueError('VPK 包含多套单持手枪模型，无法确定来源')
+        if len(singles)>1:raise ValueError(tr('VPK 包含多套单持手枪模型，无法确定来源'))
     elif len(views)!=1:
-        raise ValueError('除单双持手枪组合外，只允许一个主 v 模型')
+        raise ValueError(tr('除单双持手枪组合外，只允许一个主 v 模型'))
     all_worlds={p for w in WEAPONS for p in w.world_models if p in archive.entries}
     if all_worlds!=set(worlds):
-        raise ValueError('VPK 包含其他武器的主 w 模型，无法确定单一来源')
+        raise ValueError(tr('VPK 包含其他武器的主 w 模型，无法确定单一来源'))
     for p in views + worlds:
         header=_read_conversion_header(archive.read(p),p,view_model=p in views)
     return PackageInspection(path, weapon, views, worlds, len(archive.entries))
@@ -240,10 +261,10 @@ def plan_output(path: Path, target_id: str, name: str = '') -> Path:
         filename += '.vpk'
     filename = safe_archive_path(filename)
     if '/' in filename:
-        raise ValueError('结果名称只能是文件名，不能包含目录')
+        raise ValueError(tr('结果名称只能是文件名，不能包含目录'))
     output = source.parent / filename
     if output == source:
-        raise ValueError('结果 VPK 不能覆盖输入 VPK')
+        raise ValueError(tr('结果 VPK 不能覆盖输入 VPK'))
     return output
 
 
@@ -256,7 +277,7 @@ def _create_workspace(parent: Path) -> Path:
         except FileExistsError:
             continue
         return path.resolve()
-    raise FileExistsError('无法创建唯一的转模临时目录')
+    raise FileExistsError(tr('无法创建唯一的转模临时目录'))
 
 
 def _backup_model(path: Path, rel: str, source_dir: Path) -> None:
@@ -270,7 +291,7 @@ def _backup_model(path: Path, rel: str, source_dir: Path) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             if destination.read_bytes() != file.read_bytes():
-                raise ValueError(f'原始模型备份冲突: {destination}')
+                raise ValueError(tr('原始模型备份冲突: {0}', destination))
         else:
             shutil.copy2(file, destination)
 
@@ -280,39 +301,40 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
     stage = on_stage or (lambda text: None)
     detail = on_detail or (lambda text: None)
     _validate_processing_options(options)
-    stage('1/7 解析 VPK 和来源武器')
+    stage(tr(CONVERSION_STAGES[1]))
     try:
         inspection = inspect_weapon_package(options.input_path)
-    except UnsupportedViewModelError as error:
-        detail(str(error))
-        return PreprocessResult(error=str(error),unsupported_view_model=True)
+    except UnsupportedViewModelError:
+        message = tr(UNSUPPORTED_VIEW_MODEL_MESSAGE)
+        detail(message)
+        return PreprocessResult(error=message,unsupported_view_model=True)
     primary=inspection.resolve_view_model(options.source_pistol_mode).lower()
     world=inspection.resolve_world_model(options.source_pistol_mode)
     source_profile='dual_pistol' if primary.endswith('/v_dual_pistola.mdl') else inspection.weapon.id
     validate_target(inspection.weapon.id,options.target_id)
     output = plan_output(inspection.path, options.target_id, options.output_name)
     if output.exists():
-        raise FileExistsError(f'结果文件已存在，请修改结果名称: {output}')
+        raise FileExistsError(tr('结果文件已存在，请修改结果名称: {0}', output))
     result = PreprocessResult(inspection=inspection, output_path=output)
     if inspection.weapon.id=='pistol' and world:
         wanted='w_pistol_b.mdl' if source_profile=='dual_pistol' else 'w_pistol_a.mdl'
         if not world.endswith('/'+wanted):
-            result.warnings.append('所选手枪来源未包含 '+wanted+'，世界模型回退为 '+world+'。')
+            result.warnings.append(tr('所选手枪来源未包含 {0}，世界模型回退为 {1}。', wanted, world))
     work = None
 
     def check_cancel():
         if cancelled and cancelled():
-            raise InterruptedError('预处理已取消')
+            raise InterruptedError(tr('预处理已取消'))
 
     try:
         check_cancel()
-        stage('2/7 完整解包原始内容并创建独立待打包副本')
+        stage(tr(CONVERSION_STAGES[2]))
         work = _create_workspace(inspection.path.parent)
         for name in ('unpack', 'pack', 'v_dec', 'w_dec', 'source'):
             (work/name).mkdir()
         archive = VpkArchive(inspection.path, include_all=True)
         unpacked = archive.extract_to(work/'unpack', cancelled=cancelled)
-        detail(f'已解包 {len(unpacked)} 个文件到 {work / "unpack"}')
+        detail(tr('已解包 {0} 个文件到 {1}', len(unpacked), work / 'unpack'))
         # Keep the complete extraction untouched. Never share hard links with pack.
         for path in unpacked.values():
             check_cancel()
@@ -321,18 +343,18 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
             shutil.copy2(path,destination)
         check_cancel()
         result.archive_names=dict(archive.original_names)
-        detail(f'已复制独立待打包内容到 {work / "pack"}；unpack 仅作为原始输入')
-        stage('3/7 备份原始 v/w 模型和附属文件')
+        detail(tr('已复制独立待打包内容到 {0}；unpack 仅作为原始输入', work / 'pack'))
+        stage(tr(CONVERSION_STAGES[3]))
         backups = [('v', rel, unpacked[rel]) for rel in inspection.view_models]
         backups += [('w', rel, unpacked[rel]) for rel in inspection.world_models]
         queue = [('v', primary, unpacked[primary])]
         if world:queue.append(('w',world,unpacked[world]))
         if not inspection.world_models:
-            result.warnings.append('VPK 未包含对应 w 模型，本次只处理 v 模型。')
+            result.warnings.append(tr('VPK 未包含对应 w 模型，本次只处理 v 模型。'))
         for _kind, rel, path in backups:
             check_cancel()
             _backup_model(path, rel, work/'source')
-        stage('4/7 反编译模型及递归 include 依赖')
+        stage(tr(CONVERSION_STAGES[4]))
         visited = set()
         view_sources = {}
         view_includes = {}
@@ -350,17 +372,17 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
             _backup_model(path, rel, work/'source')
             model_rel = PurePosixPath(rel).relative_to('models').with_suffix('')
             destination = work/(kind+'_dec')/str(model_rel)
-            detail(f'反编译 {rel}')
+            detail(tr('反编译 {0}', rel))
             dec = MdlDecompiler(_decompile_options(options))
             outcome = dec.decompile(str(path), str(destination), progress=detail)
             if not outcome.success:
-                if UNSUPPORTED_MODEL_MESSAGE in outcome.errors:
+                if UNSUPPORTED_MODEL_MESSAGE in outcome.errors or tr(UNSUPPORTED_MODEL_MESSAGE) in outcome.errors:
                     raise UnsupportedModelError()
-                raise ValueError(f'{rel} 反编译失败: ' + '; '.join(outcome.errors))
+                raise ValueError(tr('{0} 反编译失败: {1}', rel, '; '.join(outcome.errors)))
             result.warnings.extend(outcome.warnings)
             for recovery in outcome.vtx_recoveries:
                 result.vtx_recoveries.append(dict(recovery,model=rel))
-                detail(f"VTX MDL 引导恢复 {rel}: {recovery['original']} → {recovery['recovered']}")
+                detail(tr('VTX MDL 引导恢复 {0}: {1} → {2}', rel, recovery['original'], recovery['recovered']))
             if result.vtx_recoveries:
                 (work/'vtx_recovery.json').write_text(json.dumps(result.vtx_recoveries,ensure_ascii=False,indent=2),encoding='utf-8')
             decompiled.append((kind,rel.lower(),dec))
@@ -379,7 +401,7 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                 if kind=='v':view_includes[rel.lower()].append(dependency_rel.lower())
             result.decompiled_models.append(rel)
         check_cancel()
-        detail('QC 前置校验：修复名称并同步声明、引用及动作来源')
+        detail(tr('QC 前置校验：修复名称并同步声明、引用及动作来源'))
         original_sequence_names={rel:[s.theName for s in dec.mdl_file_data.theSequenceDescs or []]
                                  for _kind,rel,dec in decompiled}
         qc_sources,repairs=prepare_conversion_qcs((rel,dec) for _kind,rel,dec in decompiled)
@@ -388,7 +410,7 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                                           'repairs':repairs},ensure_ascii=False,indent=2),encoding='utf-8')
         result.qc_name_report_file=str(report_path)
         if repairs:
-            notice=f'QC 前置校验修复 {len(repairs)} 处名称/资源引用；原始反编译文件保留，详情见 {report_path}'
+            notice=tr('QC 前置校验修复 {0} 处名称/资源引用；原始反编译文件保留，详情见 {1}', len(repairs), report_path)
             detail(notice);result.warnings.append(notice)
         for kind,rel,dec in decompiled:
             check_cancel()
@@ -412,7 +434,7 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
             view_sources[rel]=sources
         # Retain only the planning/origin facts, not all decoded model payloads.
         decompiled.clear()
-        stage('5/7 校验官方 sequence 顺序与帧/FPS 计划')
+        stage(tr(CONVERSION_STAGES[5]))
 
         def gather(rel,seen):
             if rel in seen:return []
@@ -435,7 +457,7 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                                 melee_attack_fps_preserve=options.melee_attack_fps_preserve,
                                 melee_reload_fps_preserve=options.melee_reload_fps_preserve)
             problems=validate_sequence_layout(plan.sequences,target_profile)
-            if problems:raise ValueError('sequence 计划校验失败: '+'; '.join(problems))
+            if problems:raise ValueError(tr('sequence 计划校验失败: {0}', '; '.join(problems)))
             plans[target_profile]=plan
             reports.append({'target_profile':target_profile,'sequences':[asdict(s) for s in plan.sequences],
                             'missing_actions':plan.missing_actions,'warnings':plan.warnings,
@@ -451,19 +473,19 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                             'fps_preserved':[{'sequence':name,'source':source,'fps':fps}
                                              for name,source,fps in plan.fps_preserved]})
             if plan.missing_actions:
-                detail(f'{target_profile} 缺少动作，需要转换阶段处理: '+', '.join(plan.missing_actions))
+                detail(tr('{0} 缺少动作，需要转换阶段处理: {1}', target_profile, ', '.join(plan.missing_actions)))
             for warning in plan.warnings:
                 if warning not in result.warnings:result.warnings.append(warning)
                 detail(warning)
-            for name in plan.excluded_sequences:detail(f'排除 ADS/MIXED sequence: {name}')
-            for name in plan.excluded_fire_sequences:detail(f'排除多余 dryfire sequence: {name}')
-            for name in plan.reload_substitutes:detail(f'换弹取代 {name}: 使用近战 item_pick_loop 动作引用')
-            for name in plan.reload_fallbacks:detail(f'换弹回退 {name}: 缺少 item_pick_loop，改用 idle 动作引用')
+            for name in plan.excluded_sequences:detail(tr('排除 ADS/MIXED sequence: {0}', name))
+            for name in plan.excluded_fire_sequences:detail(tr('排除多余 dryfire sequence: {0}', name))
+            for name in plan.reload_substitutes:detail(tr('换弹取代 {0}: 使用近战 item_pick_loop 动作引用', name))
+            for name in plan.reload_fallbacks:detail(tr('换弹回退 {0}: 缺少 item_pick_loop，改用 idle 动作引用', name))
             for name,preserved_source,preserved_fps in plan.fps_preserved:
-                detail(f'保留原 FPS {name} <- {preserved_source}: {format(preserved_fps,".9g")} FPS')
+                detail(tr('保留原 FPS {0} <- {1}: {2} FPS', name, preserved_source, format(preserved_fps, '.9g')))
             for name,source_activity,target_activity,reason in plan.act_conversions:
-                detail(f'附加动作 act 转换 {name}: {source_activity or "（空）"} → '
-                       f'{target_activity or "（空）"}')
+                detail(tr('附加动作 act 转换 {0}: {1} → {2}', name,
+                          source_activity or tr('（空）'), target_activity or tr('（空）')))
         result.removed_ads_sequences=list(dict.fromkeys(name for plan in plans.values() for name in plan.excluded_sequences))
         report_path=work/'v_dec/sequence_plan.json'
         report_path.write_text(json.dumps({'source_view_model':primary,'source_world_model':world,'source_pistol_mode':options.source_pistol_mode,'source_profile':source_profile,'keep_ads':options.keep_ads,
@@ -474,12 +496,12 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                                          'melee_to_firearm':melee_to_firearm,
                                          'targets':reports},ensure_ascii=False,indent=2),encoding='utf-8')
         result.sequence_plan_files.append(str(report_path))
-        detail(f'已生成 sequence 顺序和时长计划: {report_path}')
+        detail(tr('已生成 sequence 顺序和时长计划: {0}', report_path))
         check_cancel()
         if any(p.missing_actions for p in plans.values()):
-            result.warnings.append('缺少必需动作，仅生成分析计划，未生成转换 QC。')
+            result.warnings.append(tr('缺少必需动作，仅生成分析计划，未生成转换 QC。'))
         else:
-            stage('生成并校验独立转换 QC')
+            stage(tr('生成并校验独立转换 QC'))
             audio_targets=[];ads_reports=[]
             def include_qcs(rel,seen):
                 if rel in seen:return []
@@ -504,11 +526,14 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                 qc=rewrite_viewmodel_qc(qc_sources[primary],libraries,plan,target_profile,
                                        work/'v_dec/_converted'/target_profile,ads_removals=ads_layers,fps_matches=fps_matches)
                 for match in fps_matches:
-                    prefix=f'FPS匹配 {match["sequence"]} <- {match["source"]} / {match["reference"]}: '
                     if match['fallback_reason']:
-                        detail(prefix+f'{match["fallback_reason"]} ({match["fps"]:g})。')
+                        detail(tr('FPS匹配 {0} <- {1} / {2}: {3} ({4:g})。',
+                                  match['sequence'], match['source'], match['reference'],
+                                  match['fallback_reason'], match['fps']))
                     else:
-                        detail(prefix+f'{match["original_fps"]:g} × {match["scale"]:g} = {match["fps"]:g} FPS，保留 {match["frames"]} 帧。')
+                        detail(tr('FPS匹配 {0} <- {1} / {2}: {3:g} × {4:g} = {5:g} FPS，保留 {6} 帧。',
+                                  match['sequence'], match['source'], match['reference'],
+                                  match['original_fps'], match['scale'], match['fps'], match['frames']))
                 ads_reports.append({'target_profile':target_profile,'qc':str(qc),
                                     'removed_sequences':list(plan.excluded_sequences),'removed_layers':ads_layers})
                 result.converted_qc_files.append(str(qc))
@@ -528,11 +553,11 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                         origin['reload_layers']=[{'name':name,'start':start/span,'end':end/span}
                             for name,start,end,_,_ in reload_windows(row)]
                         parts=' + '.join(part.name for part in row.reload_parts)
-                        detail(f'拼接换弹 {row.name}：{parts}；{row.source.frame_count} 帧，适配目标时长。')
+                        detail(tr('拼接换弹 {0}：{1}；{2} 帧，适配目标时长。', row.name, parts, row.source.frame_count))
                     if row.source_reference_index is not None:
                         index=row.source_reference_index
                         if isinstance(index,bool) or not isinstance(index,int) or not 0<=index<len(origin['references']):
-                            raise ValueError('来源动画语义引用不存在: '+row.source.name)
+                            raise ValueError(tr('来源动画语义引用不存在: {0}', row.source.name))
                         origin['references']=[origin['references'][index]]
                     if row.idle_fallback:
                         # This is a new bare-SMD helper, not a clone of idle's QC
@@ -547,12 +572,15 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                     mapped_origins[row.name]=origin
                 semantic_origins[str(qc.resolve())]=mapped_origins
                 audio_targets.append((qc,target_profile))
-                detail(f'已生成转换 v QC: {qc}')
-                for layer in ads_layers:detail(f'移除 ADS/MIXED 层引用: {layer["command"]} / {layer["directive"]} {layer["source_sequence"]}')
+                detail(tr('已生成转换 v QC: {0}', qc))
+                for layer in ads_layers:
+                    detail(tr('移除 ADS/MIXED 层引用: {0} / {1} {2}',
+                              layer['command'], layer['directive'], layer['source_sequence']))
             ads_report=work/'v_dec/ads_conversion.json'
             ads_report.write_text(json.dumps({'keep_ads':options.keep_ads,'targets':ads_reports},ensure_ascii=False,indent=2),encoding='utf-8')
             result.ads_report_file=str(ads_report)
-            detail(f'ADS/MIXED：{"保留" if options.keep_ads else "移除"}；排除 {len(result.removed_ads_sequences)} 个源 sequence；报告 {ads_report}')
+            detail(tr('ADS/MIXED：{0}；排除 {1} 个源 sequence；报告 {2}',
+                      tr('保留') if options.keep_ads else tr('移除'), len(result.removed_ads_sequences), ads_report))
             if world:
                 for i,target_world in enumerate(get_weapon(options.target_id).world_models):
                     check_cancel()
@@ -562,12 +590,12 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                     semantic_origins[str(qc.resolve())]=model_semantics[world.lower()]
                     audio_profile=target_profiles[i] if options.target_id=='pistol' else target_profiles[0]
                     audio_targets.append((qc,audio_profile))
-                    detail(f'已生成转换 w QC: {qc}')
+                    detail(tr('已生成转换 w QC: {0}', qc))
             _apply_processing_options(result.converted_qc_files,options,detail)
             origin_path=work/'v_dec/animation_semantics.json'
             origin_path.write_text(json.dumps(semantic_origins,ensure_ascii=False,indent=2),encoding='utf-8')
             result.animation_semantics_file=str(origin_path)
-            check_cancel();stage('6/7 转换声音事件及包内 WAV 路径')
+            check_cancel();stage(tr(CONVERSION_STAGES[6]))
             from .weapon_audio import sound_reference
             sounds=sound_reference()
             metadata_paths={p for profile in target_profiles for name in sounds.profiles[profile].values() for p in sounds.events[name.lower()].paths}
@@ -582,22 +610,22 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
             applied_decisions=[dict(d) for d in l4n_plan.decisions]
             overflow_paths={item['source_path'] for item in l4n_plan.extra_sounds}
             retained_overflow=set()
-            source_audio_cleanup=(inspection.weapon.category=='melee' or
-                source_profile in ('pistol','dual_pistol') and not {'pistol','dual_pistol'} & set(target_profiles))
+            source_audio_cleanup=bool(target_profiles) and target_family_id(options.target_id)!=inspection.weapon.id
+            drop_events={profile:set() for profile in target_profiles}
             if options.l4n_enabled:
                 l4n=build_l4n_pack(l4n_plan,work/'l4n/pack',
-                    title=f'{inspection.path.stem}_{options.target_id}_L4N音频',cancelled=cancelled)
+                    title=tr('{0}_{1}_L4N音频', inspection.path.stem, options.target_id),cancelled=cancelled)
                 result.l4n_audio_files=l4n.wave_files;result.l4n_event_names=l4n.event_names
                 result.warnings.extend(l4n.warnings)
                 if l4n.pack_dir:
                     result.l4n_output_path=output.with_name(output.stem+'_L4N音频.vpk')
                     if result.l4n_output_path==inspection.path or result.l4n_output_path.exists():
-                        raise FileExistsError('L4N 结果不能覆盖已有文件: '+str(result.l4n_output_path))
+                        raise FileExistsError(tr('L4N 结果不能覆盖已有文件: {0}', result.l4n_output_path))
                 l4n_report=work/'v_dec/l4n_conversion.json'
                 l4n_report.write_text(json.dumps({**asdict(l4n),'enabled':True,
                     'source_qcs':[str(p) for p in original_view_qcs]},ensure_ascii=False,indent=2),encoding='utf-8')
                 result.l4n_report_file=str(l4n_report)
-                detail(f'L4N 准备：{len(l4n.wave_files)} 个过剩 WAV；报告 {l4n_report}')
+                detail(tr('L4N 准备：{0} 个过剩 WAV；报告 {1}', len(l4n.wave_files), l4n_report))
             else:
                 retained_overflow=set() if source_audio_cleanup else set(overflow_paths)
                 retain_paths.update(retained_overflow)
@@ -605,23 +633,25 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                 for profile,values in event_overrides.items():
                     for name,(_,reason) in list(values.items()):
                         if reason=='l4n':
-                            preserve_events[profile].add(name);del values[name]
+                            if source_audio_cleanup:drop_events[profile].add(name)
+                            else:preserve_events[profile].add(name)
+                            del values[name]
                 for decision in applied_decisions:
                     if decision['reason']=='l4n':
                         decision['reason']='dropped_source_audio' if source_audio_cleanup else 'retained_overflow'
                         decision.pop('target_event',None);decision.pop('archive_path',None)
                 if retained_overflow:
-                    result.warnings.append(f'目标声音槽容量不足，L4N 未开启；保留 {len(retained_overflow)} 个过剩原始 WAV 及声音事件。')
+                    result.warnings.append(tr('目标声音槽容量不足，L4N 未开启；保留 {0} 个过剩原始 WAV 及声音事件。', len(retained_overflow)))
                 elif source_audio_cleanup and overflow_paths:
-                    result.warnings.append(f'目标声音槽容量不足，L4N 未开启；移除 {len(overflow_paths)} 个过剩来源 WAV 及声音事件。')
+                    result.warnings.append(tr('目标声音槽容量不足，L4N 未开启；移除 {0} 个过剩来源 WAV 及声音事件。', len(overflow_paths)))
                 # OFF must still preserve the allocation's planning hash boundary.
                 for source,digest in l4n_plan.source_hashes.items():
                     check_cancel()
                     with source.open('rb') as handle:
                         if hashlib.file_digest(handle,'sha256').hexdigest()!=digest:
-                            raise ValueError('规划后源音频已修改: '+str(source))
+                            raise ValueError(tr('规划后源音频已修改: {0}', source))
             result.warnings.extend(w for w in l4n_plan.warnings if w not in result.warnings)
-            l4n_keywords=dict(event_overrides=event_overrides,preserve_events=preserve_events,
+            l4n_keywords=dict(event_overrides=event_overrides,preserve_events=preserve_events,drop_events=drop_events,
                 extra_wave_requests=l4n_plan.wave_requests,remove_wave_sources=remove_sources,retain_wave_paths=retain_paths)
             audio_plan=plan_audio_conversion(work/'pack',audio_targets,source_profile,
                 original_names=archive.original_names,target_metadata=target_metadata,cancelled=cancelled,
@@ -645,16 +675,17 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
                 'generated_extra_wav_count':len(result.l4n_audio_files),'applied_wave_manifest':audio.file_manifest},
                 ensure_ascii=False,indent=2),encoding='utf-8')
             result.audio_slot_report_file=str(slot_report)
-            detail(f'音频：{audio.changed_events} 个声音事件、{len(audio.converted_files)} 个目标 WAV；报告 {audio_report}')
+            detail(tr('音频：{0} 个声音事件、{1} 个目标 WAV；报告 {2}',
+                      audio.changed_events, len(audio.converted_files), audio_report))
             for decision in audio.decisions:
                 if decision['reason'] in ('normal_slot','l4n'):
-                    detail(f'声音映射 {decision["source"]} → {decision["target"]}')
-                elif decision['reason']=='dropped_source_audio':detail(f'移除来源专属声音 {decision["source"]}')
-                elif decision['reason']!='converted':detail(f'保留声音 {decision["source"]}: {decision["reason"]}')
-            check_cancel();stage('7/7 处理材质分离与 HUD 映射')
+                    detail(tr('声音映射 {0} → {1}', decision['source'], decision['target']))
+                elif decision['reason']=='dropped_source_audio':detail(tr('移除非目标声音 {0}', decision['source']))
+                elif decision['reason']!='converted':detail(tr('保留声音 {0}: {1}', decision['source'], decision['reason']))
+            check_cancel();stage(tr(CONVERSION_STAGES[7]))
             material_plan=plan_material_conversion(work/'pack',result.converted_qc_files,inspection.weapon.id,
                 target_family_id(options.target_id),isolate=options.isolate_materials,original_names=result.archive_names,
-                normalize_vmt=options.normalize_vmt)
+                normalize_vmt=options.normalize_vmt,remove_decals=options.remove_decals)
             materials=apply_material_conversion(material_plan,cancelled=cancelled)
             result.warnings.extend(materials.warnings)
             result.archive_names=materials.archive_names;result.material_salt=materials.salt
@@ -662,17 +693,23 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
             material_report=work/'v_dec/material_conversion.json'
             material_report.write_text(json.dumps(asdict(materials),ensure_ascii=False,indent=2),encoding='utf-8')
             result.material_report_file=str(material_report)
-            detail(f'材质/HUD：{len(materials.file_manifest)} 个文件、{len(materials.qc_bindings)} 个模型材质映射；目录 {materials.salt or "不分离"}；报告 {material_report}')
+            detail(tr('材质/HUD：{0} 个文件、{1} 个模型材质映射；目录 {2}；报告 {3}',
+                      len(materials.file_manifest), len(materials.qc_bindings),
+                      materials.salt or tr('不分离'), material_report))
             if options.normalize_vmt:
-                detail(f'VMT规范化：{len(materials.normalization_repairs)} 个文件修复；原始输入保留，详情见材质报告')
-        stage('7/7 预处理完成（转换源及资源就绪或附缺失说明，尚未编译封包）')
+                detail(tr('VMT规范化：{0} 个文件修复；原始输入保留，详情见材质报告', len(materials.normalization_repairs)))
+            if options.remove_decals:
+                count=len({edit['material'] for edit in materials.reference_edits
+                           if edit.get('action') in ('added','updated') and edit.get('key','').lower()=='$nodecal'})
+                detail(tr('去贴花：{0} 个 VMT 已确保 "$nodecal" "1"', count))
+        stage(tr('7/7 预处理完成（转换源及资源就绪或附缺失说明，尚未编译封包）'))
         result.success = True
     except InterruptedError as error:
         result.cancelled = True
         result.error = '\n'.join([str(error),*getattr(error,'__notes__',())])
     except UnsupportedModelError:
         result.unsupported_view_model = True
-        result.error = UNSUPPORTED_MODEL_MESSAGE
+        result.error = tr(UNSUPPORTED_MODEL_MESSAGE)
     except Exception as error:
         result.error = '\n'.join([exception_text(error),*getattr(error,'__notes__',())])
     finally:
@@ -682,7 +719,7 @@ def preprocess_weapon_package(options: ConversionOptions, *, on_stage=None, on_d
             else:
                 # Verify the exact owned absolute directory before recursive deletion.
                 if work.resolve() != work or work.parent != inspection.path.parent.resolve() or not work.name.startswith('temp_'):
-                    raise RuntimeError(f'临时目录位置改变，拒绝清理: {work}')
+                    raise RuntimeError(tr('临时目录位置改变，拒绝清理: {0}', work))
                 shutil.rmtree(work)
     return result
 
@@ -691,17 +728,19 @@ def convert_weapon_package(options:ConversionOptions,*,on_stage=None,on_detail=N
     """Complete the approved pipeline; preprocessing callers retain their API."""
     result=PreprocessResult();work=None;stage=on_stage or (lambda text:None);detail=on_detail or (lambda text:None)
     def check():
-        if cancelled and cancelled():raise InterruptedError('武器转模已取消')
+        if cancelled and cancelled():raise InterruptedError(tr('武器转模已取消'))
     def preprocessing_stage(message):
-        if message.startswith('7/7 预处理完成'):return
+        # Material processing also uses 7/7 and must still be forwarded as 7/9.
+        if message == tr('7/7 预处理完成（转换源及资源就绪或附缺失说明，尚未编译封包）'):return
         stage(message.replace('/7 ','/9 ',1))
     try:
         _validate_processing_options(options)
         check()
         try:inspect_weapon_package(options.input_path)
-        except UnsupportedViewModelError as error:
-            detail(str(error))
-            return PreprocessResult(error=str(error),unsupported_view_model=True)
+        except UnsupportedViewModelError:
+            message = tr(UNSUPPORTED_VIEW_MODEL_MESSAGE)
+            detail(message)
+            return PreprocessResult(error=message,unsupported_view_model=True)
         except MemoryError:
             raise
         except Exception:
@@ -712,7 +751,7 @@ def convert_weapon_package(options:ConversionOptions,*,on_stage=None,on_detail=N
         if not compiler:
             compiler,found_game=find_studiomdl(game)
             game=found_game or game
-        if not compiler or not Path(compiler).is_file():raise ValueError('请在设置中配置有效的模型编译器')
+        if not compiler or not Path(compiler).is_file():raise ValueError(tr('请在设置中配置有效的模型编译器'))
         compiler=str(Path(compiler).resolve())
         result=preprocess_weapon_package(replace(options,keep_temp=True,game_path=game),on_stage=preprocessing_stage,
                                          on_detail=detail,cancelled=cancelled)
@@ -720,9 +759,9 @@ def convert_weapon_package(options:ConversionOptions,*,on_stage=None,on_detail=N
         work=result.work_dir
         if not result.success:return result
         result.success=False
-        if not result.converted_qc_files:raise ValueError('缺少必需动作，不能编译或生成转模 VPK')
+        if not result.converted_qc_files:raise ValueError(tr('缺少必需动作，不能编译或生成转模 VPK'))
         _apply_nekomdl_buffer_size(result.converted_qc_files,compiler)
-        check();stage('8/9 编译、验证并回填目标模型')
+        check();stage(tr(CONVERSION_STAGES[8]))
         bindings=json.loads(Path(result.material_report_file).read_text(encoding='utf-8'))['qc_bindings'] if result.material_report_file else []
         compiled=compile_and_fill(work/'pack',result.converted_qc_files,compiler,game_path=game,
             retired_models=result.inspection.view_models+result.inspection.world_models,archive_names=result.archive_names,
@@ -730,7 +769,7 @@ def convert_weapon_package(options:ConversionOptions,*,on_stage=None,on_detail=N
             semantic_origins=json.loads(Path(result.animation_semantics_file).read_text(encoding='utf-8')) if result.animation_semantics_file else None)
         result.archive_names=compiled.archive_names;result.compiled_models=compiled.models;result.compiled_model_files=compiled.compiled_files
         report=work/'compile_result.json';report.write_text(json.dumps(asdict(compiled),ensure_ascii=False,indent=2),encoding='utf-8');result.compile_report_file=str(report)
-        check();stage('9/9 封包并验证最终 VPK')
+        check();stage(tr(CONVERSION_STAGES[9]))
         if result.l4n_audio_files:
             extra,package=write_vpk_set([(work/'l4n/pack',result.l4n_output_path,None),
                 (work/'pack',result.output_path,result.archive_names)],forbidden_paths=[result.inspection.path],
@@ -743,13 +782,13 @@ def convert_weapon_package(options:ConversionOptions,*,on_stage=None,on_detail=N
     except InterruptedError as error:
         result.cancelled=True;result.error='\n'.join([str(error),*getattr(error,'__notes__',())])
     except UnsupportedModelError:
-        result.unsupported_view_model=True;result.error=UNSUPPORTED_MODEL_MESSAGE
+        result.unsupported_view_model=True;result.error=tr(UNSUPPORTED_MODEL_MESSAGE)
     except Exception as error:
         result.error='\n'.join([exception_text(error),*getattr(error,'__notes__',())])
     finally:
         if work is not None and not options.keep_temp:
             if work.resolve()!=work or work.parent!=result.inspection.path.parent or not work.name.startswith('temp_'):
-                raise RuntimeError('工作目录位置改变，拒绝清理')
+                raise RuntimeError(tr('工作目录位置改变，拒绝清理'))
             try:shutil.rmtree(work);result.work_dir=None
-            except OSError as error:result.warnings.append('临时目录清理失败，保留在 '+str(work)+': '+str(error))
+            except OSError as error:result.warnings.append(tr('临时目录清理失败，保留在 {0}: {1}', work, error))
     return result

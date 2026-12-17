@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import codecs
 import re
 
+from .i18n import tr
 from .material_text import encoding
 
 _NUMBER=r'[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?'
@@ -85,7 +86,7 @@ class VmtParseEvent:
 
 
 def lex_vmt(data,*,max_tokens=200000,single_line_strings=False):
-    if not isinstance(data,bytes):raise TypeError('VMT 输入必须为 bytes')
+    if not isinstance(data,bytes):raise TypeError(tr('VMT 输入必须为 bytes'))
     codec=encoding(data);tokens=[];comments=[];i=3 if data.startswith(b'\xef\xbb\xbf') else 0
     ends={};decoder=codecs.getincrementaldecoder(codec)();start=i
     for offset in range(i,len(data)):
@@ -96,7 +97,7 @@ def lex_vmt(data,*,max_tokens=200000,single_line_strings=False):
         if data[i] in b' \t\r\n':i+=1;continue
         start=i
         if len(tokens)+len(comments)>=max_tokens:
-            raise VmtSyntaxError(data,'VMT Token 数量超过限制',i,code='token_limit')
+            raise VmtSyntaxError(data,tr('VMT Token 数量超过限制'),i,code='token_limit')
         if data.startswith(b'//',i):
             endings=[p for p in (data.find(b'\r',i),data.find(b'\n',i)) if p>=0]
             end=min(endings) if endings else len(data)
@@ -105,7 +106,7 @@ def lex_vmt(data,*,max_tokens=200000,single_line_strings=False):
             continue
         if data.startswith(b'/*',i):
             end=data.find(b'*/',i+2)
-            if end<0:raise VmtSyntaxError(data,'VMT 注释未闭合',i,code='unclosed_comment',expected=('*/',))
+            if end<0:raise VmtSyntaxError(data,tr('VMT 注释未闭合'),i,code='unclosed_comment',expected=('*/',))
             end+=2;comments.append(VmtToken(data[i:end].decode(codec),i,end,kind='block_comment'));i=end
             continue
         if data[i]==34:
@@ -132,7 +133,7 @@ def lex_vmt(data,*,max_tokens=200000,single_line_strings=False):
             while i<len(data) and data[i] not in b' \t\r\n{}"':i=ends[i]
             tokens.append(VmtToken(data[start:i].decode(codec),start,i))
         if '\0' in tokens[-1].value:
-            raise VmtSyntaxError(data,'VMT 包含 NUL',data.index(b'\0',start),code='nul')
+            raise VmtSyntaxError(data,tr('VMT 包含 NUL'),data.index(b'\0',start),code='nul')
     return VmtLexed(data,codec,tuple(tokens),tuple(comments),eof_comment)
 
 
@@ -154,16 +155,16 @@ class _Parser:
         diagnostic_context=context[:-1] if role=='value' else context
         if not token.closed:
             if token.kind in ('vector','condition'):
-                self.fail('unclosed_'+token.kind,'VMT 向量或条件括号未闭合',index,diagnostic_context,(']',))
-            self.fail('unclosed_string','VMT 字符串未闭合',index,diagnostic_context,('"',))
+                self.fail('unclosed_'+token.kind,tr('VMT 向量或条件括号未闭合'),index,diagnostic_context,(']',))
+            self.fail('unclosed_string',tr('VMT 字符串未闭合'),index,diagnostic_context,('"',))
         if token.kind=='vector' and role=='key':
-            self.fail('vector_without_entry','VMT 数值向量没有关联键',index,context,('key',))
+            self.fail('vector_without_entry',tr('VMT 数值向量没有关联键'),index,context,('key',))
         if token.kind in ('open','close'):
             code='missing_value' if role=='value' else 'unexpected_'+token.kind
-            message=f'VMT 键 {context[-1]!r} 缺少值' if role=='value' else 'VMT 键位置出现花括号'
+            message=tr('VMT 键 {0} 缺少值', repr(context[-1])) if role=='value' else tr('VMT 键位置出现花括号')
             self.fail(code,message,index,diagnostic_context,('value','{') if role=='value' else ('key',))
-        if token.condition:self.fail('condition_without_entry','VMT 条件没有关联键值',index,context,('key',))
-        if not token.value and role=='key':self.fail('empty_key','VMT 键名为空',index,context,('key',))
+        if token.condition:self.fail('condition_without_entry',tr('VMT 条件没有关联键值'),index,context,('key',))
+        if not token.value and role=='key':self.fail('empty_key',tr('VMT 键名为空'),index,context,('key',))
         return token
 
     def conditions(self,index,context,previous=None):
@@ -171,7 +172,7 @@ class _Parser:
         while index<len(self.tokens) and self.tokens[index].condition:
             self.event('condition',index,context,previous)
             token=self.tokens[index]
-            if not token.closed:self.fail('unclosed_condition','VMT 条件括号未闭合',index,context,(']',))
+            if not token.closed:self.fail('unclosed_condition',tr('VMT 条件括号未闭合'),index,context,(']',))
             result.append(token);index+=1
         return index,result
 
@@ -179,19 +180,19 @@ class _Parser:
         self.event('root' if root else 'before_entry',index,context,previous)
         key=self.atom(index,'key',context)
         value_index,conditions=self.conditions(index+1,context,previous)
-        if value_index>=len(self.tokens):self.fail('missing_value',f'VMT 键 {key.value!r} 缺少值',value_index,context,('value','{'))
+        if value_index>=len(self.tokens):self.fail('missing_value',tr('VMT 键 {0} 缺少值', repr(key.value)),value_index,context,('value','{'))
         self.event('entry',index,context,previous,value_index=value_index)
         value=self.tokens[value_index]
         directive=root and key.value.lower() in ('#include','#base')
         if root and not directive and key.value.startswith(('$','#','[')):
-            self.fail('invalid_root','VMT 根着色器/块有歧义',index,context,('shader',))
+            self.fail('invalid_root',tr('VMT 根着色器/块有歧义'),index,context,('shader',))
         if value.kind=='open':
-            if directive:self.fail('directive_path','VMT include/base 缺少路径',value_index,context,('value',))
+            if directive:self.fail('directive_path',tr('VMT include/base 缺少路径'),value_index,context,('value',))
             children,closing,next_index=self.block(value_index+1,(*context,key.value),depth+1)
             node=VmtNode(key,children=children,opening=value,closing=closing)
             if root:self.roots+=1
         else:
-            if root and not directive:self.fail('expected_open','VMT 根块缺少左花括号',value_index,context,('{',))
+            if root and not directive:self.fail('expected_open',tr('VMT 根块缺少左花括号'),value_index,context,('{',))
             value=self.atom(value_index,'value',(*context,key.value))
             node=VmtNode(key,value=value);next_index=value_index+1
         next_index,suffix=self.conditions(next_index,context,(key,value))
@@ -199,20 +200,20 @@ class _Parser:
         return node,next_index,(key,value)
 
     def block(self,index,context,depth):
-        if depth>self.max_depth:self.fail('nesting_limit','VMT 嵌套过深',index,context)
+        if depth>self.max_depth:self.fail('nesting_limit',tr('VMT 嵌套过深'),index,context)
         nodes=[];previous=None
         while index<len(self.tokens):
             if self.tokens[index].kind=='close':return tuple(nodes),self.tokens[index],index+1
             node,index,previous=self.entry(index,context,depth,previous)
             nodes.append(node)
         self.event('missing_close',index,context,previous)
-        self.fail('missing_close','VMT 花括号未闭合',index,context,('}',))
+        self.fail('missing_close',tr('VMT 花括号未闭合'),index,context,('}',))
 
     def parse(self):
         nodes=[];index=0
         while index<len(self.tokens):
             node,index,_=self.entry(index,(),0,root=True);nodes.append(node)
-        if not nodes:self.fail('no_roots','VMT 没有着色器块或 include/base 指令',0,expected=('shader','#include','#base'))
+        if not nodes:self.fail('no_roots',tr('VMT 没有着色器块或 include/base 指令'),0,expected=('shader','#include','#base'))
         return VmtDocument(self.lexed.source,self.lexed.codec,self.tokens,self.lexed.comments,tuple(nodes))
 
 

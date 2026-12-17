@@ -7,6 +7,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .i18n import tr, tr_noop
+
+
+_LAYER_LABELS = {
+    'print': tr_noop('基色'),
+    'normal': tr_noop('法线'),
+    'glow': tr_noop('辉光'),
+    'soliddepth': tr_noop('实体化'),
+}
+
 
 @dataclass(frozen=True)
 class OutputRule:
@@ -31,9 +41,8 @@ class OutputRule:
 
     @property
     def layer_label(self) -> str:
-        label = {'print': '基色', 'normal': '法线',
-                 'glow': '辉光', 'soliddepth': '实体化'}[self.layer]
-        return f'{label}（{self.variant}）' if self.variant else label
+        label = tr(_LAYER_LABELS[self.layer])
+        return tr('{0}（{1}）', label, self.variant) if self.variant else label
 
 
 @dataclass(frozen=True)
@@ -58,7 +67,7 @@ def _r(part, source, output, layer, size, frames, *, variant=''):
                       size, frames, variant)
 
 
-KC14 = MaterialRecipe('kc14-jiuci', 'KC17纪元造物·不会贴皮の久辞', (
+KC14 = MaterialRecipe('kc14-jiuci', tr_noop('KC17纪元造物·不会贴皮の久辞'), (
     _r('lam', _LAM+'_d2', _LAM+'_print_softframe_colorfront', 'print', 512, 11),
     _r('lam', _LAM+'_d2_red', _LAM+'_print_softframe_colorfront_red', 'print', 512, 11),
     _r('lam', _LAM+'_n', _LAM+'_normal_clearoutline', 'normal', 512, 11),
@@ -105,4 +114,4 @@ def get_recipe(identifier: str) -> MaterialRecipe:
     for recipe in BUILTIN_RECIPES:
         if recipe.identifier == identifier:
             return recipe
-    raise ValueError('未知的序列帧材质配方：' + str(identifier))
+    raise ValueError(tr('未知的序列帧材质配方：{0}', str(identifier)))

@@ -1,6 +1,7 @@
 """Pure QC action permutations; slot identities remain at their original positions."""
 import re
 
+from .i18n import tr
 from .action_rules import _QcDocument, _body, _options, _patch, load_actions
 from .weapon_catalog import MELEE_IDS
 from .weapon_sequences import get_profile
@@ -20,14 +21,14 @@ def validate_swap_pair(first, second, profile_id) -> None:
     left = first.activity
     right = second.activity
     if not left or not right:
-        raise ValueError('无 Activity 的动作不能调换')
+        raise ValueError(tr('无 Activity 的动作不能调换'))
     if left == right:
         return
     a = _ATTACK_DOMAIN.fullmatch(left)
     b = _ATTACK_DOMAIN.fullmatch(right)
     if profile_id in MELEE_IDS and a and b and a.groups() == b.groups():
         return
-    raise ValueError('动作 Activity 不同，且不属于同域近战 HIT/SHOOT 攻击组')
+    raise ValueError(tr('动作 Activity 不同，且不属于同域近战 HIT/SHOOT 攻击组'))
 
 
 def validate_replace_map(assignments: dict[int, int]) -> None:
@@ -39,15 +40,15 @@ def validate_replace_map(assignments: dict[int, int]) -> None:
     every destination unique.
     """
     if not isinstance(assignments, dict):
-        raise ValueError('替换式映射必须是目标顺位到来源顺位的字典')
+        raise ValueError(tr('替换式映射必须是目标顺位到来源顺位的字典'))
     for destination, donor in assignments.items():
         if (isinstance(destination, bool) or isinstance(donor, bool)
                 or not isinstance(destination, int) or not isinstance(donor, int)):
-            raise ValueError('替换式映射的目标与来源顺位必须是整数')
+            raise ValueError(tr('替换式映射的目标与来源顺位必须是整数'))
         if destination < 0 or donor < 0:
-            raise ValueError('替换式映射的目标与来源顺位不能为负数')
+            raise ValueError(tr('替换式映射的目标与来源顺位不能为负数'))
         if destination == donor:
-            raise ValueError('替换式映射不允许把动作替换到自身')
+            raise ValueError(tr('替换式映射不允许把动作替换到自身'))
 
 
 def load_swap_actions(qc_path, profile_id, indexes=None):
@@ -70,7 +71,7 @@ def permute_qc(qc_path, assignments: dict[int, int], profile_id) -> str:
     for destination, source in assignments.items():
         for index in (destination, source):
             if not 0 <= index < len(document.sequences):
-                raise ValueError('调换 sequence 顺位无效')
+                raise ValueError(tr('调换 sequence 顺位无效'))
     # A donor need not be a destination, so both sides supply Activity lookups.
     activities = {i:_options(document.sequences[i]).get('activity', ('', 0))[0]
                   for i in set(assignments) | set(assignments.values())}

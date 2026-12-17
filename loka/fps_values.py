@@ -3,24 +3,26 @@ from decimal import Decimal, DecimalException, ROUND_HALF_UP, localcontext
 from fractions import Fraction
 import math
 
+from .i18n import tr
+
 
 def _decimal_fps(value):
     try:
         if isinstance(value, Fraction):
             return Decimal(str(scaled_fps(value, 1, 1)))
         if isinstance(value, bool):
-            raise ValueError('FPS 无效')
+            raise ValueError(tr('FPS 无效'))
         rate = Decimal(str(value))
         if not rate.is_finite() or rate <= 0:
-            raise ValueError('FPS 无效')
+            raise ValueError(tr('FPS 无效'))
         with localcontext() as context:
             context.prec = max(28, len(rate.as_tuple().digits) + max(0, rate.adjusted()) + 3)
             rate = rate.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
         if rate <= 0 or not math.isfinite(float(rate)):
-            raise ValueError('FPS 四舍五入后无效')
+            raise ValueError(tr('FPS 四舍五入后无效'))
         return rate
     except (DecimalException, TypeError, OverflowError, ValueError) as error:
-        raise ValueError('FPS 必须是可四舍五入至两位小数的正有限数') from error
+        raise ValueError(tr('FPS 必须是可四舍五入至两位小数的正有限数')) from error
 
 
 def round_fps(value) -> float:
@@ -39,10 +41,10 @@ def scaled_fps(value, numerator, denominator) -> float:
     """
     def positive_fraction(item):
         if isinstance(item, bool):
-            raise ValueError('FPS 比例必须为正有限数')
+            raise ValueError(tr('FPS 比例必须为正有限数'))
         result = item if isinstance(item, Fraction) else Fraction(Decimal(str(item)))
         if result <= 0:
-            raise ValueError('FPS 比例必须为正有限数')
+            raise ValueError(tr('FPS 比例必须为正有限数'))
         return result
     try:
         rate = positive_fraction(value) * positive_fraction(numerator) / positive_fraction(denominator)
@@ -51,10 +53,10 @@ def scaled_fps(value, numerator, denominator) -> float:
             hundredths += 1
         result = float(Fraction(hundredths, 100))
         if hundredths <= 0 or not math.isfinite(result):
-            raise ValueError('FPS 四舍五入后无效')
+            raise ValueError(tr('FPS 四舍五入后无效'))
         return result
     except (DecimalException, TypeError, OverflowError, ZeroDivisionError, ValueError) as error:
-        raise ValueError('FPS 和比例必须产生可四舍五入至两位小数的正有限数') from error
+        raise ValueError(tr('FPS 和比例必须产生可四舍五入至两位小数的正有限数')) from error
 
 
 def round_qc_fps(text: str) -> str:
@@ -83,7 +85,7 @@ def round_qc_fps(text: str) -> str:
             command_start = index
         elif depth in (0, 1) and event_depth is None and kind in ('animation', 'sequence') and token.value.lower() == 'fps' and index > command_start + (2 if kind == 'animation' else 1):
             if index + 1 >= len(tokens) or tokens[index + 1].quoted:
-                raise ValueError('QC FPS 缺少数值')
+                raise ValueError(tr('QC FPS 缺少数值'))
             operand = tokens[index + 1]
             changes.append((operand.start, operand.end, fps_text(operand.value)))
     return _patch(text, changes)

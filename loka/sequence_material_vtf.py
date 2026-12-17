@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import struct
 
+from .i18n import tr, tr_noop
 from .sequence_material_recipes import OutputRule
 
 
@@ -17,30 +18,30 @@ _FORMATS = frozenset((0, 2, 3, 12, 13, 14, 15, 16, 20))
 
 def check_cancel(cancelled):
     if cancelled():
-        raise InterruptedError('序列帧材质任务已取消。')
+        raise InterruptedError(tr('序列帧材质任务已取消。'))
 
 
 def inspect_source_header(header: bytes, file_size: int) -> tuple[int, int, int]:
     if len(header) < 65 or header[:4] != b'VTF\0':
-        raise ValueError('VTF 头部无效或不完整。')
+        raise ValueError(tr('VTF 头部无效或不完整。'))
     major, minor, header_size = struct.unpack_from('<III', header, 4)
     if major != 7 or minor > 5 or not (80 if minor >= 3 else 65 if minor >= 2 else 64) <= header_size <= file_size:
-        raise ValueError('VTF 版本或头部大小不支持。')
+        raise ValueError(tr('VTF 版本或头部大小不支持。'))
     width, height, flags, frames = struct.unpack_from('<HHIH', header, 16)
     if frames != 1:
-        raise ValueError('仅支持单帧源 VTF。')
+        raise ValueError(tr('仅支持单帧源 VTF。'))
     if not width or width != height or width > 4096 or width & (width - 1):
-        raise ValueError('源 VTF 必须是边长不超过 4096 的二维方形、2 的幂次贴图。')
+        raise ValueError(tr('源 VTF 必须是边长不超过 4096 的二维方形、2 的幂次贴图。'))
     depth = struct.unpack_from('<H', header, 63)[0] if minor >= 2 else 1
     if depth != 1 or flags & 0x4000:
-        raise ValueError('不支持体积贴图或立方体贴图。')
+        raise ValueError(tr('不支持体积贴图或立方体贴图。'))
     fmt = struct.unpack_from('<I', header, 52)[0]
     if fmt not in _FORMATS:
-        raise ValueError('源 VTF 图像格式不支持：' + str(fmt))
+        raise ValueError(tr('源 VTF 图像格式不支持：{0}', fmt))
     if not 1 <= header[56] <= width.bit_length():
-        raise ValueError('源 VTF mip 数量无效。')
+        raise ValueError(tr('源 VTF mip 数量无效。'))
     if file_size > MAX_SOURCE_BYTES:
-        raise ValueError('源 VTF 超过 128 MiB 读取上限。')
+        raise ValueError(tr('源 VTF 超过 128 MiB 读取上限。'))
     return width, height, fmt
 
 
@@ -119,7 +120,7 @@ def _encode_blocks(image, fmt):
     try:
         encoder = Image._getencoder(mode, 'bcn', (1 if fmt == 13 else 3,), ())
     except (AttributeError, OSError) as error:
-        raise ValueError('当前 Pillow 不提供 DXT 编码器，请使用支持 BCN 编码的 Pillow 版本。') from error
+        raise ValueError(tr('当前 Pillow 不提供 DXT 编码器，请使用支持 BCN 编码的 Pillow 版本。')) from error
     output = bytearray()
     try:
         encoder.setimage(image.im, (0, 0, *image.size))
@@ -128,13 +129,13 @@ def _encode_blocks(image, fmt):
             output.extend(chunk)
             if status:
                 if status < 0:
-                    raise ValueError('DXT 压缩失败：' + str(status))
+                    raise ValueError(tr('DXT 压缩失败：{0}', status))
                 break
     finally:
         encoder.cleanup()
     expected = _block_size(width, fmt)
     if len(output) != expected:
-        raise ValueError('DXT 压缩结果长度不符合贴图尺寸。')
+        raise ValueError(tr('DXT 压缩结果长度不符合贴图尺寸。'))
     return bytes(output)
 
 
@@ -157,27 +158,27 @@ def validate_product_header(data, rule):
     stride = sum(_block_size(max(1, rule.size >> mip), rule.image_format)
                  for mip in range(mips))
     if len(data) != 80 + rule.frames * stride or data[:4] != b'VTF\0':
-        raise ValueError('生成的 VTF 未通过头部或文件长度校验。')
+        raise ValueError(tr('生成的 VTF 未通过头部或文件长度校验。'))
     if (struct.unpack_from('<III', data, 4) != (7, 2, 80)
             or struct.unpack_from('<HHIHH', data, 16) != (rule.size, rule.size, rule.flags, rule.frames, 0)
             or struct.unpack_from('<I', data, 52)[0] != rule.image_format
             or data[56] != mips or data[61:63] != b'\0\0'
             or struct.unpack_from('<H', data, 63)[0] != 1):
-        raise ValueError('生成的 VTF 未通过头部或文件长度校验。')
+        raise ValueError(tr('生成的 VTF 未通过头部或文件长度校验。'))
 
 
 def decode_product_frame(data, rule, index, cancelled=lambda: False):
     from .action_materials import TextureImage, _decode_blocks
     validate_product_header(data, rule)
     if not 0 <= index < rule.frames:
-        raise ValueError('VTF 预览帧索引超出范围。')
+        raise ValueError(tr('VTF 预览帧索引超出范围。'))
     check_cancel(cancelled)
     frame_size = _block_size(rule.size, rule.image_format)
     start = len(data) - frame_size * rule.frames
     raw = data[start + index*frame_size:start + (index+1)*frame_size]
     rgba = _decode_blocks(raw, rule.size, rule.size, rule.image_format)
     if len(rgba) != rule.size * rule.size * 4:
-        raise ValueError('生成的 VTF 帧解码长度不正确。')
+        raise ValueError(tr('生成的 VTF 帧解码长度不正确。'))
     return TextureImage(rule.size, rule.size, rgba)
 
 
@@ -192,7 +193,7 @@ def decode_product_frames(data, rule, cancelled=lambda: False):
 
 
 def encode_sequence(source, rule: OutputRule, *, template, sweep_color=None, wire_color=None, cancelled=lambda: False,
-                    on_progress=lambda stage, done, total: None):
+                    progress_label=tr, on_progress=lambda stage, done, total: None):
     """Synthesize every frame from UV rules and the user's static material."""
     from PIL import Image
     from .sequence_material_rules import synthesize_rule_frame
@@ -206,7 +207,7 @@ def encode_sequence(source, rule: OutputRule, *, template, sweep_color=None, wir
     final_image = None
     for index in range(rule.frames):
         check_cancel(cancelled)
-        on_progress('合成与压缩', index, rule.frames)
+        on_progress(progress_label(tr_noop('合成与压缩')), index, rule.frames)
         image = synthesize_rule_frame(static, template, rule, index, sweep_color=sweep_color,
                                       wire_color=wire_color, cancelled=cancelled)
         if index == rule.frames - 1:
@@ -218,7 +219,7 @@ def encode_sequence(source, rule: OutputRule, *, template, sweep_color=None, wir
                 image = resize_texture(image, (side, side), normal=normal, cancelled=cancelled)
             levels[mip].extend(_encode_blocks(image, rule.image_format))
     check_cancel(cancelled)
-    on_progress('校验与解码', rule.frames, rule.frames)
+    on_progress(progress_label(tr_noop('校验与解码')), rule.frames, rule.frames)
     data = _header(rule) + b''.join(reversed(levels))
     del levels
     decoded = decode_product_frames(data, rule, cancelled)

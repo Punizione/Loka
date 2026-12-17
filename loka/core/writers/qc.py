@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP
 from typing import Any, Callable, Optional
 from ... import __version__
@@ -47,10 +48,15 @@ from ..mdl_data import (
     SourceMdlJiggleBone,
 )
 from ..numfmt import fmt_fixed6, fmt_int, fmt_trim6
-from ..naming import create_corrective_animation_smd_relative_path_file_name, create_corrective_animation_name
+from ..naming import (
+    create_corrective_animation_name,
+    create_corrective_animation_smd_relative_path_file_name,
+    plan_qc_names,
+)
 from ..phy import vector_i_transform
 from ..bodygroup_events import AE_CL_BODYGROUP_SET_VALUE
 from ..subtract_correction import apply_corrective_subtract_setup
+from ..ani import local_bind_poses
 from ..vectors import SourceVector, radians_to_degrees
 from ..writers.vrd import to_euler_angles
 
@@ -353,6 +359,41 @@ def _create_physics_smd_file_name(
     return file_name + ".smd"
 
 
+_MDL_KEYVALUE_HEADER = re.compile(r'(?:"mdlkeyvalue"|mdlkeyvalue)\s*\{', re.IGNORECASE)
+
+
+def _split_mdl_keyvalue_blocks(key_values_text: str) -> list[str] | None:
+    """Return braced bodies only if the entire input consists of MDL wrappers."""
+    blocks = []
+    pos = 0
+    while pos < len(key_values_text):
+        if key_values_text[pos].isspace():
+            pos += 1
+            continue
+        header = _MDL_KEYVALUE_HEADER.match(key_values_text, pos)
+        if header is None:
+            return None
+
+        start = header.end() - 1
+        depth = 1
+        quoted = False
+        for i in range(start + 1, len(key_values_text)):
+            char = key_values_text[i]
+            if char == '"':
+                quoted = not quoted
+            elif not quoted and char == '{':
+                depth += 1
+            elif not quoted and char == '}':
+                depth -= 1
+                if depth == 0:
+                    pos = i + 1
+                    blocks.append(key_values_text[start:pos])
+                    break
+        else:
+            return None
+    return blocks or None
+
+
 # ---------------------------------------------------------------------------
 # Options shim
 # ---------------------------------------------------------------------------
@@ -536,6 +577,7 @@ class QcFile49:
         options: Any = None,
         output_path: Optional[str] = None,
         output_file_name_without_extension: Optional[str] = None,
+        qc_names=None,
     ) -> None:
         if not callable(write_line):
             write_line = write_line.write_line
@@ -557,6 +599,7 @@ class QcFile49:
         self.theBodyPartForFlexWriting: Any = None
         self.theFlexControllerNames: list[str] = []
         self._qc_lines: list[str] = []
+        self._qc_names = qc_names
         #: ``write_text_lines`` holds the current key here until its value arrives.
         self._pending_record: Optional[str] = None
 
@@ -594,6 +637,17 @@ class QcFile49:
 
     def _bones(self) -> list:
         return self.theMdlFileData.theBones or []
+
+    def _qc_name(self, item, attr="theName"):
+        if self._qc_names is None:
+            # Weight lists and semantic subtract targets exist by the time the
+            # first declaration is emitted. Conversion can supply a joint plan.
+            changes = plan_qc_names([(self.theModelName, self.theMdlFileData)])
+            self._qc_names = {(id(c.item), c.attribute): c.repaired for c in changes}
+        return self._qc_names.get((id(item), attr), _get(item, attr, ""))
+
+    def _animation_name(self, item):
+        return self._qc_name(item, "theSemanticAnimationName") or self._qc_name(item)
 
     # ------------------------------------------------------------------
     # Top level
@@ -2262,7 +2316,7 @@ class QcFile49:
 
             line = self._command("$weightlist ", "$WeightList ")
             line += '"'
-            line += _get(a_weight_list, "theName", "")
+            line += self._qc_name(a_weight_list)
             line += '"'
             # NOTE: The opening brace must be on the same line as the command.
             line += " {"
@@ -2293,14 +2347,12 @@ class QcFile49:
             # ``CreateCorrectiveAnimationSmdRelativePathFileName``, even though that
             # parameter is documented as a *file name* -- so the corrective SMD path
             # is built from the bare animation name.
-            corrective_name = self._create_corrective_animation_smd_relative_path_file_name(
-                _get(an_animation_desc, "theName", "")
-            )
+            corrective_name = self._create_corrective_animation_smd_relative_path_file_name(an_animation_desc)
 
             self._emit()
             line = self._command("$animation", "$Animation")
             line += ' "'
-            line += (_get(an_animation_desc,"theCorrectiveAnimationSymbol","") or
+            line += (self._qc_name(an_animation_desc,"theCorrectiveAnimationSymbol") or
                      create_corrective_animation_name(_get(an_animation_desc, "theName", "")))
             line += '" "'
             line += corrective_name
@@ -2324,8 +2376,7 @@ class QcFile49:
                 bases.append(base)
         ordered = bases + [animation for animation in ordered if animation not in bases]
         for an_animation_desc in ordered:
-            name = _get(an_animation_desc, "theName", "")
-            if name == "" or name[0] != "@" or _get(an_animation_desc,"theSemanticAnimationName",""):
+            if not self._animation_name(an_animation_desc).startswith("@"):
                 self.write_animation_line(an_animation_desc)
 
     def write_animation_line(self, an_animation_desc: Any) -> None:
@@ -2335,7 +2386,7 @@ class QcFile49:
         if (_get(an_animation_desc, "flags", 0) & 0x800) > 0:
             line = self._command("$declareanimation", "$DeclareAnimation")
             line += ' "'
-            line += _get(an_animation_desc,"theSemanticAnimationName","") or _get(an_animation_desc, "theName", "")
+            line += self._animation_name(an_animation_desc)
             line += '"'
             self._emit(line)
         else:
@@ -2347,7 +2398,7 @@ class QcFile49:
                 )
             )
             line += ' "'
-            line += _get(an_animation_desc,"theSemanticAnimationName","") or _get(an_animation_desc, "theName", "")
+            line += self._animation_name(an_animation_desc)
             line += '" "'
             line += an_animation_desc.theSmdRelativePathFileName
             line += '"'
@@ -2372,7 +2423,7 @@ class QcFile49:
         if (_get(a_sequence_desc, "flags", 0) & 0x800) > 0:
             line = self._command("$declaresequence", "$DeclareSequence")
             line += ' "'
-            line += _get(a_sequence_desc, "theName", "")
+            line += self._qc_name(a_sequence_desc)
             line += '"'
             self._emit(line)
             return
@@ -2385,7 +2436,7 @@ class QcFile49:
 
         line = self._command("$sequence ", "$Sequence ")
         line += '"'
-        line += _get(a_sequence_desc, "theName", "")
+        line += self._qc_name(a_sequence_desc)
         line += '"'
         line += " {"
         self._emit(line)
@@ -2406,15 +2457,16 @@ class QcFile49:
 
         for j in range(len(anim_desc_indexes)):
             an_animation_desc = animation_descs[anim_desc_indexes[j]]
-            name = _get(an_animation_desc,"theSemanticAnimationName","") or _get(an_animation_desc, "theName", "")
+            name = self._animation_name(an_animation_desc)
 
             line = _TAB
             line += '"'
-            if name == "" or name[0] == "@":
+            if name.startswith("@"):
                 implied_anim_desc = an_animation_desc
                 an_animation_desc.theSmdRelativePathFileName = (
                     self._create_animation_smd_relative_path_file_name(
-                        _get(an_animation_desc, "theSmdRelativePathFileName", ""), name
+                        _get(an_animation_desc, "theSmdRelativePathFileName", ""),
+                        _get(an_animation_desc, "theName", ""),
                     )
                 )
                 line += an_animation_desc.theSmdRelativePathFileName
@@ -2576,6 +2628,10 @@ class QcFile49:
         first_anim_desc = animation_descs[anim_desc_indexes[0]]
         if implied_anim_desc is not None:
             self.write_animation_options(a_sequence_desc, first_anim_desc, implied_anim_desc)
+        elif _get(a_sequence_desc, "flags", 0) & 1 and any(not animation_descs[i].theName for i in anim_desc_indexes):
+            # Empty motions used to carry sequence-local options inline. Their
+            # new declarations own the animation flags, not the sequence loop.
+            self._emit(_TAB + "loop")
 
     def write_animation_options(
         self, a_sequence_desc: Any, an_animation_desc: Any, implied_anim_desc: Any
@@ -2590,7 +2646,7 @@ class QcFile49:
             if (_get(a_sequence_desc, "flags", 0) & 0x1) > 0:
                 self._emit(_TAB + "loop")
 
-        corrective_animation_name = _get(an_animation_desc, "theCorrectiveAnimationName", "")
+        corrective_animation_name = self._qc_name(an_animation_desc, "theCorrectiveAnimationName")
         if corrective_animation_name != "":
             self.write_animation_or_sequence_subtract_option(corrective_animation_name)
 
@@ -2793,7 +2849,7 @@ class QcFile49:
         line = _TAB + "weightlist "
         line += '"'
         if 0 <= index < len(weight_lists):
-            line += _get(weight_lists[index], "theName", "")
+            line += self._qc_name(weight_lists[index])
         line += '"'
         self._emit(line)
 
@@ -2826,7 +2882,7 @@ class QcFile49:
                 self._emit(_TAB + "predelta")
 
         if flags&0x4 or _get(self.theSettings.options,"preserve_animation_semantics",False):
-            corrective_animation_name = _get(a_sequence_desc, "theCorrectiveAnimationName", "")
+            corrective_animation_name = self._qc_name(a_sequence_desc, "theCorrectiveAnimationName")
             if corrective_animation_name:
                 self.write_animation_or_sequence_subtract_option(corrective_animation_name)
 
@@ -2853,7 +2909,7 @@ class QcFile49:
             sequence_index = _get(layer, "sequenceIndex", 0)
             other_sequence_name = ""
             if 0 <= sequence_index < len(sequence_descs):
-                other_sequence_name = _get(sequence_descs[sequence_index], "theName", "")
+                other_sequence_name = self._qc_name(sequence_descs[sequence_index])
 
             if (
                 _get(layer, "flags", 0) == 0
@@ -3310,7 +3366,7 @@ class QcFile49:
         if len(bones) > 0:
             self._emit()
 
-        for a_bone in bones:
+        for a_bone, (position, rotation) in zip(bones, local_bind_poses(bones)):
             parent_bone_index = _get(a_bone, "parentBoneIndex", -1)
             if parent_bone_index == -1:
                 a_parent_bone_name = ""
@@ -3326,7 +3382,6 @@ class QcFile49:
             line += a_parent_bone_name
             line += '"'
 
-            position = _get(a_bone, "position", SourceVector())
             line += " "
             line += fmt_f6(_get(position, "x", 0.0))
             line += " "
@@ -3334,7 +3389,6 @@ class QcFile49:
             line += " "
             line += fmt_f6(_get(position, "z", 0.0))
 
-            rotation = _get(a_bone, "rotation", SourceVector())
             line += " "
             line += fmt_f6(radians_to_degrees(_get(rotation, "y", 0.0)))
             line += " "
@@ -3875,10 +3929,19 @@ class QcFile49:
             if key_values_text is None or len(key_values_text) <= 0:
                 return
 
+            indent_text = _TAB * indent_count
+            blocks = _split_mdl_keyvalue_blocks(key_values_text)
+            if blocks:
+                for block in blocks:
+                    if blank_starting_line_is_written:
+                        self._emit()
+                    self._emit(indent_text + command_or_option_text)
+                    self.write_text_lines(block, indent_count)
+                return
+
             if blank_starting_line_is_written:
                 self._emit()
 
-            indent_text = _TAB * indent_count
             self._emit(indent_text + command_or_option_text)
 
             text = key_values_text.lstrip()
@@ -3935,6 +3998,10 @@ class QcFile49:
 
         for i in range(len(text)):
             text_char = text[i]
+
+            # Braces inside a quoted key or value belong to the record.
+            if line_quote_count % 2 and text_char != '"':
+                continue
 
             if text_char == "{":
                 if i > start_index:
@@ -4048,7 +4115,7 @@ class QcFile49:
             self._emit(
                 self._command("$declaresequence", "$DeclareSequence")
                 + ' "'
-                + _get(a_sequence_desc, "theName", "")
+                + self._qc_name(a_sequence_desc)
                 + '"'
             )
 
@@ -4205,11 +4272,11 @@ class QcFile49:
         return False
 
     def _create_corrective_animation_smd_relative_path_file_name(
-        self, given_animation_smd_relative_path_file_name: str
+        self, descriptor
     ) -> str:
         """Share the actual exported path, including filename repairs."""
         return create_corrective_animation_smd_relative_path_file_name(
-            given_animation_smd_relative_path_file_name,self.theModelName,
+            _get(descriptor, "theName", ""), self.theModelName, descriptor=descriptor,
             registry=self.registry,
             place_in_subfolder=self.theSettings.decompile_bone_animation_place_in_subfolder_is_checked)
 

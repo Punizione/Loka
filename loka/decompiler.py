@@ -5,14 +5,16 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Optional
 
+from .i18n import tr
 from . import SUPPORTED_MDL_VERSIONS
 from .runtime_options import option_enabled
 from .model_status import UnsupportedModelError
 from .core.constants import MDL_VERSIONS_USING_SOURCE_MODEL_49
 from .core.mdl_data import SourceMdlFileData49
-from .core.mdl_file import SourceMdlFile49
+from .core.mdl_file import read_mdl_headers, version_compatibility_candidate
 from .core.naming import (
     DIRECTORY_SEPARATOR,
     SmdFileNameRegistry,
@@ -223,7 +225,7 @@ class MdlDecompiler:
                 progress(message)
 
         if not os.path.isfile(mdl_path):
-            self.result.errors.append(f"未找到 MDL 文件: {mdl_path}")
+            self.result.errors.append(tr('未找到 MDL 文件: {0}', mdl_path))
             return self.result
 
         default_output = output_path is None
@@ -246,7 +248,8 @@ class MdlDecompiler:
         self.result.version = version
         report(f"Model version {version} detected.")
 
-        if version not in MDL_VERSIONS_USING_SOURCE_MODEL_49:
+        auto_compatibility = self.options.override_mdl_version is None and version_compatibility_candidate(version)
+        if version not in MDL_VERSIONS_USING_SOURCE_MODEL_49 and not auto_compatibility:
             if version in SUPPORTED_MDL_VERSIONS:
                 self.result.errors.append(
                     f"MDL version {version} is not implemented by this port yet."
@@ -262,9 +265,11 @@ class MdlDecompiler:
 
         self.mdl_file_data = SourceMdlFileData49()
 
-        report("正在读取 MDL 文件 ...")
+        report(tr("正在读取 MDL 文件 ..."))
         try:
             self._read_mdl_file(mdl_path)
+            if auto_compatibility:
+                self.result.version = self.mdl_file_data.version
         except UnsupportedModelError as error:
             self.result.errors.append(str(error))
             return self.result
@@ -283,13 +288,13 @@ class MdlDecompiler:
                     os.makedirs(output_path, exist_ok=True)
                     self.result.output_path = output_path
                 elif os.path.normcase(os.path.realpath(output_path)) == os.path.normcase(os.path.realpath(os.path.dirname(mdl_path))):
-                    self.result.errors.append("v_model 输出不能使用原始模型目录；请使用 dec 或其他独立输出目录。")
+                    self.result.errors.append(tr("v_model 输出不能使用原始模型目录；请使用 dec 或其他独立输出目录。"))
                     return self.result
             if self.result.model_role == "viewmodel":
                 prepare_viewmodel(mdl_path, self.mdl_file_data)
             if self.result.model_role == "animation_library":
                 prepare_animation_library(mdl_path, self.mdl_file_data)
-                report("识别为 v_model 动画库，按实际文件名生成可重编译源码。")
+                report(tr("识别为 v_model 动画库，按实际文件名生成可重编译源码。"))
 
         if self.mdl_file_data.theBoneNameRemap and self.mdl_file_data.theModelGroups:
             from .vmodel import copy_include_dependencies
@@ -303,7 +308,7 @@ class MdlDecompiler:
         if self.options.remove_path_from_smd_material_file_names:
             self._process_texture_paths()
 
-        report("正在读取附属文件 ...")
+        report(tr("正在读取附属文件 ..."))
         try:
             self._read_phy_file(mdl_path)
         except ValueError as error:
@@ -327,10 +332,10 @@ class MdlDecompiler:
                 return self.result
             except Exception as error:
                 from .process_limits import exception_text
-                self.result.errors.append('W 模 include 物理兼容失败: '+exception_text(error))
+                self.result.errors.append(tr('W 模 include 物理兼容失败: {0}', exception_text(error)))
                 return self.result
 
-        report("正在写入反编译文件 ...")
+        report(tr("正在写入反编译文件 ..."))
         if self.options.write_qc_file:
             self._write_qc_file(output_path)
         if self.options.write_reference_mesh_smd_file:
@@ -345,6 +350,8 @@ class MdlDecompiler:
         if self.options.write_vertex_animation_vta_file:
             self._write_vta_files(output_path)
         if self.options.write_bone_animation_smd_files:
+            if not self.options.write_qc_file:
+                self._set_up_corrective_subtract_animation_blocks()
             self._write_bone_animation_smd_files(output_path)
         if self.options.write_declare_sequence_qci_file:
             self._write_declare_sequence_qci_file(output_path)
@@ -357,28 +364,27 @@ class MdlDecompiler:
                     mdl_path, self.mdl_file_data, output_path, self.options.game_path)
                 self.result.written_files.extend(self.result.included_files)
                 if self.result.included_files:
-                    report(f"已原样复制 {len(self.result.included_files)} 个 include 依赖文件。")
+                    report(tr('已原样复制 {0} 个 include 依赖文件。', len(self.result.included_files)))
             except (OSError, ValueError) as error:
                 self.result.errors.append(str(error))
 
         self.result.success = not self.result.errors
-        report("反编译完成。" if self.result.success else "反编译完成（存在错误）。")
+        report(tr("反编译完成。") if self.result.success else tr("反编译完成（存在错误）。"))
         return self.result
 
     # ------------------------------------------------------------------
     # Reading
     # ------------------------------------------------------------------
     def _read_mdl_file(self, mdl_path: str) -> None:
-        reader = BinaryReader.from_file(mdl_path)
-        mdl_file = SourceMdlFile49(reader, self.mdl_file_data)
         data = self.mdl_file_data
 
         data.theSectionFrameCount = 0
         data.theProceduralBonesCommandIsUsed = False
         data.theAnimBlockSizeNoStallOptionIsUsed = False
 
-        mdl_file.read_mdl_header00("MDL File Header 00")
-        mdl_file.read_mdl_header01("MDL File Header 01")
+        mdl_file = read_mdl_headers(Path(mdl_path).read_bytes(), data, path=mdl_path,
+                                    override_version=self.options.override_mdl_version)
+        reader = mdl_file.theInputFileReader
         if data.studioHeader2Offset > 0:
             mdl_file.read_mdl_header02("MDL File Header 02")
 
@@ -416,7 +422,8 @@ class MdlDecompiler:
         self._call(mdl_file, "read_ik_locks")
         self._call(mdl_file, "read_mouths")
         self._call(mdl_file, "read_pose_param_descs")
-        self._call(mdl_file, "read_model_groups")
+        if data.theModelGroups is None:
+            self._call(mdl_file, "read_model_groups")
 
         # WriteTextures()
         mdl_file.read_texture_paths()
@@ -525,17 +532,17 @@ class MdlDecompiler:
             with open(vvd_path, "rb") as handle:
                 header = handle.read(64)
             if len(header) < 64:
-                raise VtxValidationError(f"VTX 关联 VVD 无效: {vvd_path}: header（字段偏移 0）不足 64 字节")
+                raise VtxValidationError(tr('VTX 关联 VVD 无效: {0}: header（字段偏移 0）不足 64 字节', vvd_path))
             vvd_data = SourceVvdFileData04()
             SourceVvdFile04(BinaryReader(header, vvd_path), vvd_data).read_source_vvd_header()
             count=vvd_data.lodVertexCount[0];size=os.path.getsize(vvd_path)
             if (count<0 or (count and (vvd_data.vertexDataOffset<64 or vvd_data.tangentDataOffset<64))
                     or vvd_data.vertexDataOffset+count*48>size or vvd_data.tangentDataOffset+count*16>size):
-                raise VtxValidationError(f'VTX 关联 VVD 无效: {vvd_path}: 顶点/切线数据越过文件边界')
+                raise VtxValidationError(tr('VTX 关联 VVD 无效: {0}: 顶点/切线数据越过文件边界', vvd_path))
         if (reader.length>=36 and vvd_data is not None and
                 int.from_bytes(reader.slice(28,4),'little',signed=True)!=self.mdl_file_data.bodyPartCount):
             if not vtx_file._vvd_fixup_count_allowed(vvd_data):
-                raise VtxValidationError(f'VTX 关联 VVD 无效: {vvd_path}: fixupCount 为负数或超过解析预算')
+                raise VtxValidationError(tr('VTX 关联 VVD 无效: {0}: fixupCount 为负数或超过解析预算', vvd_path))
             if vvd_data.fixupCount:
                 start=vvd_data.fixupTableOffset;end=start+vvd_data.fixupCount*12
                 size=os.path.getsize(vvd_path);count=vvd_data.lodVertexCount[0]
@@ -543,25 +550,25 @@ class MdlDecompiler:
                 ranges=((vvd_data.vertexDataOffset,vvd_data.vertexDataOffset+count*stride),
                         (vvd_data.tangentDataOffset,vvd_data.tangentDataOffset+count*16))
                 if start<64 or end>size or any(start<b and a<end for a,b in ranges):
-                    raise VtxValidationError(f'VTX 关联 VVD 无效: {vvd_path}: fixup 表越界或与顶点/切线数据重叠')
+                    raise VtxValidationError(tr('VTX 关联 VVD 无效: {0}: fixup 表越界或与顶点/切线数据重叠', vvd_path))
                 vvd_data.theFixups=[]
                 with open(vvd_path,'rb') as handle:
                     handle.seek(start)
                     for _ in range(vvd_data.fixupCount):
                         record=handle.read(12)
-                        if len(record)!=12:raise VtxValidationError('VVD fixup 表读取不完整: '+vvd_path)
+                        if len(record)!=12:raise VtxValidationError(tr('VVD fixup 表读取不完整: {0}', vvd_path))
                         fixup=SourceVvdFixup04()
                         fixup.lodIndex=int.from_bytes(record[0:4],'little',signed=True)
                         fixup.vertexIndex=int.from_bytes(record[4:8],'little',signed=True)
                         fixup.vertexCount=int.from_bytes(record[8:12],'little',signed=True)
                         vvd_data.theFixups.append(fixup)
             if not vtx_file._vvd_mapping_valid(vvd_data):
-                raise VtxValidationError(f'VTX 关联 VVD 无效: {vvd_path}: fixup/LOD 顶点映射不完整或越界')
+                raise VtxValidationError(tr('VTX 关联 VVD 无效: {0}: fixup/LOD 顶点映射不完整或越界', vvd_path))
         vtx_file.read_source_vtx_header(mdl_data=self.mdl_file_data,vvd_data=vvd_data)
         self.result.vtx_recoveries.extend(vtx_file.recovery_records)
         for record in vtx_file.recovery_records:
-            self.result.warnings.append(f"VTX MDL 引导恢复: {vtx_path}: {record['field']} "
-                f"{record['original']} → {record['recovered']}；完整结构与关联校验通过，原文件未修改。")
+            self.result.warnings.append(tr('VTX MDL 引导恢复: {0}: {1} {2} → {3}；完整结构与关联校验通过，原文件未修改。',
+                                           vtx_path, record['field'], record['original'], record['recovered']))
         if self.vtx_file_data.lodCount > 0:
             vtx_file.read_source_vtx_body_parts()
         vtx_file.read_source_vtx_material_replacement_lists()
@@ -571,7 +578,7 @@ class MdlDecompiler:
         with open(vtx_path, "rb") as handle:
             header = handle.read(36)
         if len(header) < 36:
-            raise VtxValidationError(f"VTX 结构无效: {vtx_path}: header（字段偏移 0）不足 36 字节")
+            raise VtxValidationError(tr('VTX 结构无效: {0}: header（字段偏移 0）不足 36 字节', vtx_path))
         # Probe checksum without suppressing structural errors in the selected
         # companion as a missing optional file.
         return int.from_bytes(header[16:20], "little", signed=True) == mdl_checksum
@@ -589,12 +596,12 @@ class MdlDecompiler:
             return
         ani_path = os.path.splitext(mdl_path)[0] + ".ani"
         if not os.path.isfile(ani_path):
-            self.result.warnings.append("未找到 ANI 文件。")
+            self.result.warnings.append(tr("未找到 ANI 文件。"))
             return
         try:
             from .core.ani import SourceAniFile49
         except ImportError:
-            self.result.warnings.append("当前构建不支持 ANI。")
+            self.result.warnings.append(tr("当前构建不支持 ANI。"))
             return
 
         ani_file_data = SourceMdlFileData49()
@@ -615,7 +622,7 @@ class MdlDecompiler:
             return
         vvd_path = os.path.splitext(mdl_path)[0] + ".vvd"
         if not os.path.isfile(vvd_path):
-            self.result.warnings.append("未找到 VVD 文件。")
+            self.result.warnings.append(tr("未找到 VVD 文件。"))
             return
         self.vvd_file_data = SourceVvdFileData04()
         reader = BinaryReader.from_file(vvd_path)
@@ -635,7 +642,7 @@ class MdlDecompiler:
         try:
             from .core.phy import SourcePhyFile, SourcePhyFileData
         except ImportError:
-            self.result.warnings.append("当前构建不支持 PHY。")
+            self.result.warnings.append(tr("当前构建不支持 PHY。"))
             return
 
         self.phy_file_data = SourcePhyFileData()
@@ -683,7 +690,7 @@ class MdlDecompiler:
         try:
             from .core.writers.qc import QcFile49
         except ImportError:
-            self.result.warnings.append("当前构建不支持 QC 写入。")
+            self.result.warnings.append(tr("当前构建不支持 QC 写入。"))
             return
 
         qc_path = os.path.join(output_path, self.result.model_name + ".qc")
@@ -711,8 +718,7 @@ class MdlDecompiler:
 
         self._write_text_file(qc_path, body)
 
-        # Necola mode B: supplement the MIXED transition sequences after the
-        # bodygroup event wiring, so the fallback paths hit the mixed state.
+        # Append MIXED transitions after wiring the bodygroup events.
         if getattr(self.options, "bodygroup_events", False):
             from .core.bodygroup_events import append_mixed_transition_sequences
 
@@ -834,7 +840,7 @@ class MdlDecompiler:
         try:
             from .core.writers.vrd import SourceVrdFile49
         except ImportError:
-            self.result.warnings.append("当前构建不支持 VRD 写入。")
+            self.result.warnings.append(tr("当前构建不支持 VRD 写入。"))
             return
 
         path = os.path.join(output_path, get_vrd_file_name(self.result.model_name))
@@ -863,7 +869,7 @@ class MdlDecompiler:
         try:
             from .core.writers.vta import SourceVtaFile49, create_flex_frame_list
         except ImportError:
-            self.result.warnings.append("当前构建不支持 VTA 写入。")
+            self.result.warnings.append(tr("当前构建不支持 VTA 写入。"))
             return
 
         try:
@@ -928,10 +934,10 @@ class MdlDecompiler:
 
         for an_animation_desc in data.theCorrectiveAnimationDescs or []:
             relative = create_corrective_animation_smd_relative_path_file_name(
-                an_animation_desc.theName, self.result.model_name, registry=self.registry
+                an_animation_desc.theName, self.result.model_name, registry=self.registry,
+                descriptor=an_animation_desc, place_in_subfolder=self.options.bone_animation_place_in_subfolder
             )
-            # NOTE: `WriteCorrectiveAnimationSmdFile` passes True here, which limits the
-            # skeleton to the root bones only.
+            # Emit the same complete, single-frame basis used to reconstruct the delta.
             self._write_bone_animation_smd_file(
                 os.path.join(output_path, relative),
                 None,
@@ -980,21 +986,16 @@ class MdlDecompiler:
                 base_frame_lines = calc_animation(self.mdl_file_data, None, base_desc, 0)
             except MemoryError:
                 raise
-            except Exception:  # noqa: BLE001 - the parser's Try/Catch discipline
-                base_frame_lines = None
-            if not base_frame_lines:
-                if getattr(an_animation_desc,"theRequiresSemanticBase",False):
-                    raise ValueError(f'{self.mdl_file_data.theModelName}: {an_animation_desc.theName}: '
-                                     'cannot reconstruct required touch-IK idle base pose')
-                self.result.warnings.append(
-                    "Subtract correction: could not compute the frame-0 pose of the "
-                    "base idle animation; the subtract target will be written as-is."
-                )
-                base_frame_lines = None
-            else:
-                subtract_axis_offset_radians = self._get_subtract_axis_offset_radians(
-                    a_sequence_desc, an_animation_desc
-                )
+            except Exception as error:
+                raise ValueError(f'{self.mdl_file_data.theModelName}: {an_animation_desc.theName}: '
+                                 'cannot decode subtract base frame 0') from error
+            if not base_frame_lines and (getattr(an_animation_desc, "theRequiresSemanticBase", False)
+                                         or self.mdl_file_data.theBones):
+                raise ValueError(f'{self.mdl_file_data.theModelName}: {an_animation_desc.theName}: '
+                                 'empty subtract base frame 0')
+            subtract_axis_offset_radians = self._get_subtract_axis_offset_radians(
+                a_sequence_desc, an_animation_desc
+            )
 
         def body(write_line: Callable[[str], None]) -> None:
             smd_file = SmdFile49(
@@ -1032,6 +1033,12 @@ class MdlDecompiler:
         candidates = []
         name = getattr(an_animation_desc, "theName", "") or ""
         candidates.append(name.lstrip("@"))
+        if not name:
+            from .core.subtract_correction import animation_qc_symbols
+            candidates.append(animation_qc_symbols(self.mdl_file_data).get(id(an_animation_desc), ""))
+            if a_sequence_desc is None:
+                linked = getattr(an_animation_desc, "theLinkedSequences", None)
+                a_sequence_desc = linked[0] if linked else None
         if a_sequence_desc is not None:
             seq_name = getattr(a_sequence_desc, "theName", "") or ""
             candidates.append(seq_name.lstrip("@"))
@@ -1122,7 +1129,7 @@ class MdlDecompiler:
         try:
             from .core.phy import write_triangles_section_for_physics
         except ImportError:
-            self.result.warnings.append("当前构建不支持 PHY 写入。")
+            self.result.warnings.append(tr("当前构建不支持 PHY 写入。"))
             return
 
         smd_path_file_name = os.path.join(

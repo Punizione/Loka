@@ -9,6 +9,7 @@ import weakref
 
 from .action_pose import PoseEvaluator, multiply, world_matrices
 from .core.mdl_data import SourceMdlFileData49
+from .core.mdl_file import version_compatibility_candidate
 from .decompiler import MdlDecompiler, DecompileOptions, detect_mdl_version
 from .core.constants import MDL_VERSIONS_USING_SOURCE_MODEL_49
 
@@ -200,7 +201,7 @@ class PreviewModel:
         if path.suffix.lower() != '.mdl':
             raise ValueError('Expected a compiled .mdl model')
         version = detect_mdl_version(str(path))
-        if version not in MDL_VERSIONS_USING_SOURCE_MODEL_49:
+        if version not in MDL_VERSIONS_USING_SOURCE_MODEL_49 and not version_compatibility_candidate(version):
             raise ValueError('Unsupported compiled model version: ' + str(version))
         _validate_mdl_ranges(path)
         # Only read APIs: no decompile(), post-decompile writers, global config,

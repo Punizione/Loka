@@ -2,12 +2,12 @@
 from PySide6.QtWidgets import QWidget,QVBoxLayout
 from qfluentwidgets import BodyLabel,CaptionLabel,CheckBox,ScrollArea,PushButton
 from .action_dialogs import ActionFormDialog
-from ..i18n import tr,display_text
+from ..i18n import tr, tr_noop
 
 
 class SequenceRemovalDialog(ActionFormDialog):
     def __init__(self,page):
-        super().__init__('序列剔除',page,width=850)
+        super().__init__(tr_noop('序列剔除'),page,width=850)
         self.page=page;self.checks={}
         note=BodyLabel(tr('仅可剔除带明确 Activity 的额外槽位；调换后按目标槽位判断。勾选后加入草稿，保存时从成品 QC 移除；取消勾选可恢复。'),self.widget)
         note.setWordWrap(True);self.viewLayout.addWidget(note)
@@ -33,5 +33,5 @@ class SequenceRemovalDialog(ActionFormDialog):
 
     def apply(self):
         try:self.page.set_removed_sequences({i for i,c in self.checks.items() if c.isChecked()})
-        except (ValueError,OSError) as error:self.message.setText(display_text(str(error)));return False
+        except (ValueError,OSError) as error:self.message.setText(str(error));return False
         return True

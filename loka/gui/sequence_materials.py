@@ -15,7 +15,8 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox,
                            PushButton, ScrollArea, Slider, SubtitleLabel,
                            TableWidget, TextEdit, isDarkTheme)
 
-from ..i18n import tr, display_text
+from .translations import UiTranslations
+from ..i18n import tr, tr_noop
 from ..process_limits import exception_text
 from ..sequence_material_recipes import BUILTIN_RECIPES
 from ..sequence_materials import (default_output_directory, generate_material,
@@ -25,7 +26,7 @@ from ..sequence_materials import (default_output_directory, generate_material,
 class MaterialViewport(QWidget):
     """Draw only decoded product pixels. RGB ignores alpha; Alpha is grayscale."""
 
-    def __init__(self, parent=None, *, placeholder='选择 VTF 后点击“加载预览”'):
+    def __init__(self, parent=None, *, placeholder=tr_noop('选择 VTF 后点击“加载预览”')):
         super().__init__(parent)
         self.setMinimumHeight(390)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -77,7 +78,9 @@ class SequenceMaterialInterface(ScrollArea):
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._ui = UiTranslations()
         self.setObjectName('sequenceMaterialInterface')
+        self._status_message = None
         self.active = False
         self._thread = None
         self._cancel = threading.Event()
@@ -110,29 +113,29 @@ class SequenceMaterialInterface(ScrollArea):
         layout = QVBoxLayout(self.scrollWidget)
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(14)
-        layout.addWidget(SubtitleLabel(tr('序列帧材质处理'), self.scrollWidget))
+        layout.addWidget(self._ui.widget(SubtitleLabel, tr_noop('序列帧材质处理'), self.scrollWidget))
 
-        recipe_card, recipe_layout = self._card(layout, '配方')
+        recipe_card, recipe_layout = self._card(layout, tr_noop('配方'))
         row = QHBoxLayout()
         self.recipe_box = ComboBox(recipe_card)
         self.recipe_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         for recipe in BUILTIN_RECIPES:
-            self.recipe_box.addItem(recipe.name, userData=recipe.identifier)
+            self._ui.add_option(self.recipe_box, recipe.name, recipe.identifier)
         row.addWidget(self.recipe_box, 1)
-        self.import_button = PushButton(tr('导入配方'), recipe_card)
+        self.import_button = self._ui.widget(PushButton, tr_noop('导入配方'), recipe_card)
         self.import_button.setEnabled(False)
-        self.import_button.setToolTip(tr('配方导入暂未开放'))
+        self._ui.bind(self.import_button.setToolTip, tr_noop('配方导入暂未开放'))
         row.addWidget(self.import_button)
         recipe_layout.addLayout(row)
 
-        paths_card, paths_layout = self._card(layout, '输入 / 输出')
+        paths_card, paths_layout = self._card(layout, tr_noop('输入 / 输出'))
         self.input_edit, self.input_browse, input_row = self._path_row(
-            paths_card, paths_layout, '输入目录(materials/models)')
-        self.scan_button = PushButton(tr('扫描目录'), paths_card)
+            paths_card, paths_layout, tr_noop('输入目录(materials/models)'))
+        self.scan_button = self._ui.widget(PushButton, tr_noop('扫描目录'), paths_card)
         input_row.addWidget(self.scan_button)
         self.output_edit, self.output_browse, _ = self._path_row(
-            paths_card, paths_layout, '输出目录')
-        self.output_edit.setPlaceholderText(tr('留空：在输入贴图包旁新建“包名_序列帧”目录'))
+            paths_card, paths_layout, tr_noop('输出目录'))
+        self._ui.bind(self.output_edit.setPlaceholderText, tr_noop('留空：在输入贴图包旁新建“包名_序列帧”目录'))
 
         mode_card, mode_layout = self._card(layout)
         self.mode_tabs = Pivot(mode_card)
@@ -148,12 +151,12 @@ class SequenceMaterialInterface(ScrollArea):
         mode_layout.addWidget(self.mode_stack)
         batch_layout = QVBoxLayout(self.batch_mode)
         batch_layout.setContentsMargins(0, 8, 0, 0)
-        self.batch_summary = CaptionLabel(tr('扫描目录后显示全部可处理清单。'), self.batch_mode)
+        self.batch_summary = self._ui.widget(CaptionLabel, tr_noop('扫描目录后显示全部可处理清单。'), self.batch_mode)
         self.batch_summary.setWordWrap(True)
         batch_layout.addWidget(self.batch_summary)
         self.batch_table = TableWidget(self.batch_mode)
         self.batch_table.setColumnCount(4)
-        self.batch_table.setHorizontalHeaderLabels([tr('部件'), tr('输出层'), tr('原始文件名称'), tr('状态')])
+        self._ui.headers(self.batch_table, [tr_noop('部件'), tr_noop('输出层'), tr_noop('原始文件名称'), tr_noop('状态')])
         self.batch_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.batch_table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.batch_table.verticalHeader().hide()
@@ -166,26 +169,26 @@ class SequenceMaterialInterface(ScrollArea):
         material_layout = QVBoxLayout(self.material_mode)
         material_layout.setContentsMargins(0, 8, 0, 0)
         material_layout.setSpacing(8)
-        material_layout.addWidget(CaptionLabel(tr('选择 VTF'), self.material_mode))
+        material_layout.addWidget(self._ui.widget(CaptionLabel, tr_noop('选择 VTF'), self.material_mode))
         row = QHBoxLayout()
         self.texture_box = ComboBox(self.material_mode)
         self.texture_box.setMinimumWidth(0)
         self.texture_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         row.addWidget(self.texture_box, 1)
-        self.wire_color_button = PushButton(tr('线框色彩'), self.material_mode)
+        self.wire_color_button = self._ui.widget(PushButton, tr_noop('线框色彩'), self.material_mode)
         row.addWidget(self.wire_color_button)
-        self.color_button = PushButton(tr('喷头色彩'), self.material_mode)
+        self.color_button = self._ui.widget(PushButton, tr_noop('喷头色彩'), self.material_mode)
         row.addWidget(self.color_button)
-        self.load_button = PushButton(tr('加载预览'), self.material_mode)
+        self.load_button = self._ui.widget(PushButton, tr_noop('加载预览'), self.material_mode)
         row.addWidget(self.load_button)
         material_layout.addLayout(row)
         self.viewport = MaterialViewport(self.material_mode)
         material_layout.addWidget(self.viewport, 1)
         row = QHBoxLayout()
-        self.play_button = PushButton(tr('播放'), self.material_mode)
+        self.play_button = self._ui.widget(PushButton, tr_noop('播放'), self.material_mode)
         row.addWidget(self.play_button)
-        row.addWidget(CaptionLabel(tr('30 FPS · 固定'), self.material_mode))
-        self.resolution_label = CaptionLabel(tr('目标分辨率：—'), self.material_mode)
+        row.addWidget(self._ui.widget(CaptionLabel, tr_noop('30 FPS · 固定'), self.material_mode))
+        self.resolution_label = self._ui.widget(CaptionLabel, tr_noop('目标分辨率：—'), self.material_mode)
         row.addWidget(self.resolution_label)
         row.addStretch(1)
         self.rgb_button = PushButton('RGB', self.material_mode)
@@ -199,10 +202,10 @@ class SequenceMaterialInterface(ScrollArea):
         self.frame_slider = Slider(Qt.Horizontal, self.material_mode)
         self.frame_slider.setRange(0, 0)
         row.addWidget(self.frame_slider, 1)
-        self.frame_label = CaptionLabel(tr('— / — 帧'), self.material_mode)
+        self.frame_label = self._ui.widget(CaptionLabel, tr_noop('— / — 帧'), self.material_mode)
         row.addWidget(self.frame_label)
         material_layout.addLayout(row)
-        self.spec_label = CaptionLabel(tr('尚未加载预览'), self.material_mode)
+        self.spec_label = self._ui.widget(CaptionLabel, tr_noop('尚未加载预览'), self.material_mode)
         self.spec_label.setWordWrap(True)
         material_layout.addWidget(self.spec_label)
 
@@ -211,15 +214,15 @@ class SequenceMaterialInterface(ScrollArea):
         self.progress.hide()
         layout.addWidget(self.progress)
         actions = QHBoxLayout()
-        self.status_label = CaptionLabel(tr('请选择输入目录并扫描。'), self.scrollWidget)
+        self.status_label = self._ui.widget(CaptionLabel, tr_noop('请选择输入目录并扫描。'), self.scrollWidget)
         self.status_label.setWordWrap(True)
         actions.addWidget(self.status_label, 1)
-        self.open_button = PushButton(tr('打开输出目录'), self.scrollWidget)
+        self.open_button = self._ui.widget(PushButton, tr_noop('打开输出目录'), self.scrollWidget)
         actions.addWidget(self.open_button)
-        self.run_button = PrimaryPushButton(tr('开始生成'), self.scrollWidget)
+        self.run_button = self._ui.widget(PrimaryPushButton, tr_noop('开始生成'), self.scrollWidget)
         actions.addWidget(self.run_button)
         layout.addLayout(actions)
-        self.log_button = PushButton(tr('处理日志'), self.scrollWidget)
+        self.log_button = self._ui.widget(PushButton, tr_noop('处理日志'), self.scrollWidget)
         self.log_button.setCheckable(True)
         layout.addWidget(self.log_button, 0, Qt.AlignLeft)
         self.log = TextEdit(self.scrollWidget)
@@ -253,34 +256,64 @@ class SequenceMaterialInterface(ScrollArea):
         self.open_button.clicked.connect(self._open_output)
         self._refresh_buttons()
 
+    def retranslate_ui(self):
+        self._ui.refresh()
+        self.mode_tabs.setItemText('batch', tr('一键处理'))
+        self.mode_tabs.setItemText('material', tr('材质模式'))
+        if self._status_message:
+            key, values = self._status_message
+            self._status(key, **values)
+        if self._scan is not None:
+            for row, choice in enumerate(self._scan.choices):
+                self.texture_box.setItemText(row, self._texture_label(choice))
+                self.batch_table.item(row, 1).setText(choice.rule.layer_label)
+                state = self.batch_table.item(row, 3)
+                state.setText(tr(state.data(Qt.UserRole) or tr_noop('就绪')))
+            self._refresh_batch_summary()
+        self._refresh_color()
+        self._refresh_buttons()
+        if self._preview_loaded and self._cached is not None:
+            self._refresh_spec()
+            self._refresh_frame_label()
+        if self._timer.isActive():
+            self.play_button.setText(tr('暂停'))
+        self.viewport.update()
+
+    @staticmethod
+    def _texture_label(choice):
+        return f'{choice.rule.part} - {choice.rule.layer_label} - {choice.source.name}'
+
     def _card(self, layout, title=None):
         card = CardWidget(self.scrollWidget)
         inner = QVBoxLayout(card)
         inner.setContentsMargins(18, 14, 18, 14)
         inner.setSpacing(8)
         if title:
-            inner.addWidget(BodyLabel(tr(title), card))
+            inner.addWidget(self._ui.widget(BodyLabel, title, card))
         layout.addWidget(card)
         return card, inner
 
     def _path_row(self, card, layout, label):
-        caption = CaptionLabel(tr(label), card)
+        caption = self._ui.widget(CaptionLabel, label, card)
         caption.setWordWrap(True)
         layout.addWidget(caption)
         row = QHBoxLayout()
         edit = LineEdit(card)
         row.addWidget(edit, 1)
-        button = PushButton(tr('浏览'), card)
+        button = self._ui.widget(PushButton, tr_noop('浏览'), card)
         row.addWidget(button)
         layout.addLayout(row)
         return edit, button, row
 
     def _append(self, message):
-        self.log.append(display_text(message))
+        self.log.append(message)
         bar = self.log.verticalScrollBar()
         bar.setValue(bar.maximum())
 
     def _status(self, source, **values):
+        self._status_message = (source, values)
+        if 'stage' in values:
+            values = dict(values, stage=tr(values['stage']))
         message = tr(source, **values)
         self.status_label.setText(message)
         return message
@@ -317,7 +350,7 @@ class SequenceMaterialInterface(ScrollArea):
         self.texture_box.clear()
         self._clear_preview()
         self._last_output = None
-        self._status('输入或配方已更改，请扫描目录。')
+        self._status(tr_noop('输入或配方已更改，请扫描目录。'))
         self._refresh_buttons()
 
     def _clear_preview(self):
@@ -339,7 +372,7 @@ class SequenceMaterialInterface(ScrollArea):
         self.texture_box.setToolTip(str(choice.source) + '\n' + str(choice.relative_output) if choice else '')
         self._refresh_color()
         if choice:
-            self._status('已选择 VTF，可加载预览或直接生成。')
+            self._status(tr_noop('已选择 VTF，可加载预览或直接生成。'))
         self._refresh_buttons()
 
     def _refresh_color(self):
@@ -347,10 +380,10 @@ class SequenceMaterialInterface(ScrollArea):
         choice = self._choice()
         self._default_sweep_color = self._refresh_palette_button(
             choice, self.color_button, self._sweep_colors, default_sweep_color,
-            '自定义喷头色彩', '该项参考动画没有可提取的打印前沿，暂不支持调色。')
+            tr_noop('自定义喷头色彩'), tr_noop('该项参考动画没有可提取的打印前沿，暂不支持调色。'))
         self._default_wire_color = self._refresh_palette_button(
             choice, self.wire_color_button, self._wire_colors, default_wire_color,
-            '自定义线框色彩', '该项参考动画没有可提取的线框，暂不支持线框调色。')
+            tr_noop('自定义线框色彩'), tr_noop('该项参考动画没有可提取的线框，暂不支持线框调色。'))
 
     def _refresh_palette_button(self, choice, button, colors, read_default, custom_label, unavailable):
         button.setIcon(QIcon())
@@ -363,7 +396,7 @@ class SequenceMaterialInterface(ScrollArea):
         try:
             default_color = read_default(choice.recipe_id, choice.rule)
         except (OSError, ValueError) as error:
-            button.setToolTip(display_text(exception_text(error)))
+            button.setToolTip(exception_text(error))
             return None
         if default_color is None:
             button.setToolTip(tr(unavailable))
@@ -377,10 +410,10 @@ class SequenceMaterialInterface(ScrollArea):
         return default_color
 
     def _choose_sweep_color(self):
-        self._choose_palette(self._default_sweep_color, self._sweep_colors, '喷头色彩', '自定义喷头色彩')
+        self._choose_palette(self._default_sweep_color, self._sweep_colors, tr_noop('喷头色彩'), tr_noop('自定义喷头色彩'))
 
     def _choose_wire_color(self):
-        self._choose_palette(self._default_wire_color, self._wire_colors, '线框色彩', '自定义线框色彩')
+        self._choose_palette(self._default_wire_color, self._wire_colors, tr_noop('线框色彩'), tr_noop('自定义线框色彩'))
 
     def _choose_palette(self, default_color, colors, title, custom_label):
         if self.active or default_color is None:
@@ -402,7 +435,7 @@ class SequenceMaterialInterface(ScrollArea):
         if before != colors.get(choice):
             self._clear_preview()
             self._last_output = None
-            self._status('色彩已更改，请重新加载预览或生成。')
+            self._status(tr_noop('色彩已更改，请重新加载预览或生成。'))
         self._refresh_color()
         self._refresh_buttons()
 
@@ -441,7 +474,7 @@ class SequenceMaterialInterface(ScrollArea):
             return
         window = self.window()
         if hasattr(window, '_worker_busy') and window._worker_busy():
-            self._status('请先等待当前任务完成。')
+            self._status(tr_noop('请先等待当前任务完成。'))
             self._refresh_buttons()
             return
         self.pause()
@@ -452,7 +485,7 @@ class SequenceMaterialInterface(ScrollArea):
         self.progress.show()
         self._refresh_buttons()
         self.busy_changed.emit(True)
-        self._status('任务处理中…')
+        self._status(tr_noop('任务处理中…'))
         signals = self._signals
 
         def report(stage, done, total):
@@ -483,7 +516,7 @@ class SequenceMaterialInterface(ScrollArea):
         self._clear_preview()
         self._last_output = None
         self._launch('scan', lambda cancelled, progress: scan_material_directory(
-            text, recipe_id, cancelled=cancelled, on_progress=progress))
+            text, recipe_id, cancelled=cancelled, progress_label=tr_noop, on_progress=progress))
 
     def load_preview(self):
         choice = self._choice()
@@ -496,7 +529,7 @@ class SequenceMaterialInterface(ScrollArea):
         # appearing to be the newly requested preview after a load failure.
         self._clear_preview()
         self._launch('preview', lambda cancelled, progress: generate_material(
-            choice, cached=cached, sweep_color=color, wire_color=wire_color, cancelled=cancelled, on_progress=progress))
+            choice, cached=cached, sweep_color=color, wire_color=wire_color, cancelled=cancelled, progress_label=tr_noop, on_progress=progress))
 
     def _run_or_cancel(self):
         if self.active:
@@ -512,12 +545,12 @@ class SequenceMaterialInterface(ScrollArea):
             root = Path(self.output_edit.text().strip()).expanduser() if self.output_edit.text().strip() else default_output_directory(self._scan.root)
             target = output_path(choice, root)
             if target.exists():
-                self._append(self._status('输出文件已存在，已跳过：{path}', path=str(target)))
+                self._append(self._status(tr_noop('输出文件已存在，已跳过：{path}'), path=str(target)))
                 self._last_output = target
                 self._refresh_buttons()
                 return
         except (OSError, ValueError) as error:
-            self._append(self._status('生成未开始：{error}', error=display_text(exception_text(error))))
+            self._append(self._status(tr_noop('生成未开始：{error}'), error=exception_text(error)))
             return
         cached = self._cached
         color = self._sweep_colors.get(choice)
@@ -525,8 +558,8 @@ class SequenceMaterialInterface(ScrollArea):
 
         def work(cancelled, progress):
             product = generate_material(choice, cached=cached, sweep_color=color, wire_color=wire_color,
-                                        cancelled=cancelled, on_progress=progress)
-            progress('写入产物', 0, 1)
+                                        cancelled=cancelled, progress_label=tr_noop, on_progress=progress)
+            progress(tr_noop('写入产物'), 0, 1)
             path = save_material(product, root, cancelled=cancelled)
             return product, path
 
@@ -536,13 +569,17 @@ class SequenceMaterialInterface(ScrollArea):
         choices = self._scan.choices if self._scan is not None else ()
         self.batch_table.setRowCount(len(choices))
         for row, choice in enumerate(choices):
-            values = (choice.rule.part, tr(choice.rule.layer_label), choice.source.name, tr('就绪'))
+            values = (choice.rule.part, choice.rule.layer_label, choice.source.name, tr('就绪'))
             for column, text in enumerate(values):
                 item = QTableWidgetItem(text)
                 item.setToolTip(str(choice.source) + '\n→ ' + str(choice.relative_output))
                 self.batch_table.setItem(row, column, item)
-        self.batch_summary.setText(tr('共 {count} 个可处理项', count=len(choices))
-                                   if choices else tr('扫描目录后显示全部可处理清单。'))
+        self._refresh_batch_summary()
+
+    def _refresh_batch_summary(self):
+        count = self.batch_table.rowCount()
+        self.batch_summary.setText(tr('共 {count} 个可处理项', count=count)
+                                   if count else tr('扫描目录后显示全部可处理清单。'))
 
     def _run_batch(self):
         if self._scan is None or not self._scan.choices:
@@ -550,7 +587,7 @@ class SequenceMaterialInterface(ScrollArea):
         try:
             root = Path(self.output_edit.text().strip()).expanduser().resolve() if self.output_edit.text().strip() else default_output_directory(self._scan.root)
         except (OSError, ValueError) as error:
-            self._append(self._status('生成未开始：{error}', error=display_text(exception_text(error))))
+            self._append(self._status(tr_noop('生成未开始：{error}'), error=exception_text(error)))
             return
         choices = self._scan.choices
         self._populate_batch()
@@ -558,7 +595,7 @@ class SequenceMaterialInterface(ScrollArea):
         self._batch_fraction = 0.
         self._last_output = None
         self._launch('batch', lambda cancelled, progress: generate_all_materials(
-            choices, root, cancelled=cancelled, on_progress=progress,
+            choices, root, cancelled=cancelled, progress_label=tr_noop, on_progress=progress,
             on_item=self._signals.batch_item.emit))
 
     def _on_batch_item(self, index, state):
@@ -567,12 +604,13 @@ class SequenceMaterialInterface(ScrollArea):
             self._batch_fraction = 0.
         item = self.batch_table.item(index, 3)
         if item is not None:
+            item.setData(Qt.UserRole, state)
             item.setText(tr(state))
         count = self.batch_table.rowCount()
         if count:
-            done = index + (state in ('已生成', '已跳过', '失败'))
+            done = index + (state in (tr_noop('已生成'), tr_noop('已跳过'), tr_noop('失败')))
             self.progress.setValue(round(done * 100 / count))
-        if state == '处理中':
+        if state == tr_noop('处理中'):
             self.batch_table.scrollToItem(self.batch_table.item(index, 0))
 
     def cancel(self):
@@ -580,22 +618,22 @@ class SequenceMaterialInterface(ScrollArea):
         if self.active:
             self._cancel.set()
             self.run_button.setEnabled(False)
-            self._status('正在取消材质任务…')
+            self._status(tr_noop('正在取消材质任务…'))
 
     def _on_progress(self, stage, done, total):
         if self._task_kind == 'batch':
             count = self.batch_table.rowCount()
             if not self._cancel.is_set():
-                self._status('一键处理 {index}/{count} · {stage} · {done}/{total}',
-                             index=self._batch_index + 1, count=count, stage=tr(stage), done=done, total=total)
+                self._status(tr_noop('一键处理 {index}/{count} · {stage} · {done}/{total}'),
+                             index=self._batch_index + 1, count=count, stage=stage, done=done, total=total)
             self._batch_fraction = max(self._batch_fraction, min(.9, done / total * .9) if total else 0.)
             self.progress.setValue(round((self._batch_index + self._batch_fraction) * 100 / max(1, count)))
             return
         if not self._cancel.is_set():
             if total:
-                self._status('{stage} · {done}/{total}', stage=tr(stage), done=done, total=total)
+                self._status('{stage} · {done}/{total}', stage=stage, done=done, total=total)
             else:
-                self._status('{stage} · {done}', stage=tr(stage), done=done)
+                self._status('{stage} · {done}', stage=stage, done=done)
         self.progress.setValue(round(done * 100 / total) if total else 0)
 
     def _on_finished(self, kind, result, error):
@@ -603,32 +641,30 @@ class SequenceMaterialInterface(ScrollArea):
         self.progress.hide()
         if error is not None:
             if isinstance(error, InterruptedError):
-                self._append(self._status('序列帧材质任务已取消。'))
+                self._append(self._status(tr_noop('序列帧材质任务已取消。')))
             else:
-                self._append(self._status('材质任务失败：{error}', error=display_text(exception_text(error))))
+                self._append(self._status(tr_noop('材质任务失败：{error}'), error=exception_text(error)))
         elif kind == 'scan':
             self._scan = result
             self.texture_box.blockSignals(True)
             self.texture_box.clear()
             for choice in result.choices:
-                rule = choice.rule
-                label = f'{rule.part} - {tr(rule.layer_label)} - {choice.source.name}'
-                self.texture_box.addItem(label, userData=choice)
+                self.texture_box.addItem(self._texture_label(choice), userData=choice)
             self.texture_box.blockSignals(False)
             self._selection_changed()
             self._populate_batch()
-            self._append(self._status('扫描完成：{count} 个可选项，{skipped} 项已跳过。',
+            self._append(self._status(tr_noop('扫描完成：{count} 个可选项，{skipped} 项已跳过。'),
                                       count=len(result.choices), skipped=result.skipped))
             for warning in result.warnings:
                 self._append(warning)
             if not result.choices:
-                self._status('未找到配方支持的单帧 VTF，请检查输入目录和处理日志。')
+                self._status(tr_noop('未找到配方支持的单帧 VTF，请检查输入目录和处理日志。'))
         elif kind == 'batch':
             for choice, message in result.failed:
-                self._append(str(choice.source) + '\n' + display_text(message))
+                self._append(str(choice.source) + '\n' + message)
             paths = result.created or result.skipped
             self._last_output = paths[-1] if paths else None
-            self._append(self._status('一键处理结束：生成 {created}，跳过 {skipped}，失败 {failed}。',
+            self._append(self._status(tr_noop('一键处理结束：生成 {created}，跳过 {skipped}，失败 {failed}。'),
                                       created=len(result.created), skipped=len(result.skipped), failed=len(result.failed)))
             if result.cancelled:
                 self._append(tr('一键处理已取消，已完成的产物保留。'))
@@ -640,20 +676,23 @@ class SequenceMaterialInterface(ScrollArea):
                 self._frame = 0
                 self.frame_slider.setRange(0, len(product.frames) - 1)
                 self._show_frame()
-                rule = product.choice.rule
-                self.spec_label.setText(tr('{count} 帧 · {format}',
-                    count=rule.frames, format='DXT1' if rule.image_format == 13 else 'DXT5'))
+                self._refresh_spec()
             psnr = '∞' if math.isinf(product.final_psnr) else f'{product.final_psnr:.2f}'
             self._append(tr('末帧编码 PSNR：{value} dB', value=psnr))
             if product.final_psnr < 40:
                 self._append(tr('末帧编码 PSNR 低于 40 dB，请检查预览画质；此值不衡量与静态源图的相似度。'))
             if kind == 'preview':
-                self._append(self._status('预览已加载，尚未写入输出目录。'))
+                self._append(self._status(tr_noop('预览已加载，尚未写入输出目录。')))
             else:
                 self._last_output = result[1]
-                self._append(self._status('已生成一个 VTF：{path}', path=str(result[1])))
+                self._append(self._status(tr_noop('已生成一个 VTF：{path}'), path=str(result[1])))
         self._refresh_buttons()
         self.busy_changed.emit(False)
+
+    def _refresh_spec(self):
+        rule = self._cached.choice.rule
+        self.spec_label.setText(tr('{count} 帧 · {format}', count=rule.frames,
+                                   format='DXT1' if rule.image_format == 13 else 'DXT5'))
 
     def _show_frame(self):
         if not self._preview_loaded or self._cached is None:
@@ -662,6 +701,9 @@ class SequenceMaterialInterface(ScrollArea):
         self.frame_slider.blockSignals(True)
         self.frame_slider.setValue(self._frame)
         self.frame_slider.blockSignals(False)
+        self._refresh_frame_label()
+
+    def _refresh_frame_label(self):
         self.frame_label.setText(tr('{frame} / {count} 帧', frame=self._frame + 1,
                                     count=len(self._cached.frames)))
 

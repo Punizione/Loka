@@ -4,12 +4,12 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QColorDialog, QDialog, QHBoxLayout, QVBoxLayout
 from qfluentwidgets import CaptionLabel, PrimaryPushButton, PushButton
 
-from ..i18n import tr
+from ..i18n import tr, tr_noop
 
 
 class SweepColorDialog(QDialog):
     def __init__(self, default_color, current=None, parent=None, *,
-                 title='喷头色彩', custom_label='自定义喷头色彩'):
+                 title=tr_noop('喷头色彩'), custom_label=tr_noop('自定义喷头色彩')):
         super().__init__(parent)
         self.setWindowTitle(tr(title))
         self.custom_label = custom_label

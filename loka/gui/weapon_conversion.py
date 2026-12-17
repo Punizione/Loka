@@ -8,13 +8,25 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, CheckBox, Combo
                            PushButton, ProgressBar, ScrollArea, SubtitleLabel, TextEdit,
                            InfoBar, InfoBarPosition, SpinBox)
 
-from ..weapon_catalog import TARGET_WEAPONS, allowed_targets, SHOTGUN_IDS,MELEE_IDS
-from ..i18n import tr, display_text
-from ..weapon_conversion import (PackageInspection, plan_output, UnsupportedViewModelError,
+from ..weapon_catalog import TARGET_WEAPONS, allowed_targets, get_weapon, SHOTGUN_IDS, MELEE_IDS
+from .translations import UiTranslations
+from ..i18n import tr, tr_noop
+from ..weapon_conversion import (CONVERSION_STAGES, PackageInspection, plan_output, UnsupportedViewModelError,
                                  UNSUPPORTED_VIEW_MODEL_MESSAGE)
 
 
-IK_HANDLING_LABELS={"default":"默认","compatible":"单步源采样保留","delete":"删除","usesource":"使用源动画 (UseSource)"}
+IK_HANDLING_LABELS = {
+    'default': tr_noop('默认'),
+    'compatible': tr_noop('单步源采样保留'),
+    'delete': tr_noop('删除'),
+    'usesource': tr_noop('使用源动画 (UseSource)'),
+}
+PISTOL_MODES = {'single': tr_noop('单持'), 'dual': tr_noop('双持')}
+
+
+# Queued records can arrive after a language change.
+DETAIL_MARKERS = (tr_noop('[详情]'), '[Details]')
+STAGE_MARKERS = (tr_noop('[阶段]'), '[Stage]')
 
 
 class ConversionLogCard(CardWidget):
@@ -23,7 +35,8 @@ class ConversionLogCard(CardWidget):
         self.advanced = advanced
         self.messages = []
         layout = QVBoxLayout(self)
-        layout.addWidget(SubtitleLabel(tr('当前处理状态'), self))
+        self.title_label = SubtitleLabel('', self)
+        layout.addWidget(self.title_label)
         self.text = TextEdit(self)
         self.text.setReadOnly(True)
         self.text.setFixedHeight(190)
@@ -39,9 +52,9 @@ class ConversionLogCard(CardWidget):
 
     def refresh(self):
         if self.advanced():
-            content = '\n'.join(display_text(message) for message in self.messages)
+            content = '\n'.join(self.messages)
         else:
-            content = display_text(next((m for m in reversed(self.messages) if not m.startswith('[详情]')), ''))
+            content = next((m for m in reversed(self.messages) if not m.startswith(DETAIL_MARKERS)), '')
         self.text.setPlainText(content)
         scroll = self.text.verticalScrollBar()
         scroll.setValue(scroll.maximum())
@@ -50,6 +63,7 @@ class ConversionLogCard(CardWidget):
 class WeaponConversionInterface(ScrollArea):
     def __init__(self, advanced, parent=None, *, config=None):
         super().__init__(parent)
+        self._ui = UiTranslations()
         self.package: PackageInspection | None = None
         self._busy = False
         self._conversion_options = None
@@ -67,45 +81,45 @@ class WeaponConversionInterface(ScrollArea):
         layout.setContentsMargins(32,32,32,32)
         layout.setSpacing(14)
         layout.setAlignment(Qt.AlignTop)
-        layout.addWidget(SubtitleLabel(tr('武器转模'), self))
-        note = CaptionLabel(tr('支持枪械互转、近战互转，以及近战转为非霰弹枪枪械，处理动作、声音、ADS 和材质/HUD，编译验证后生成同级 VPK。原始解包与待打包内容独立保存。开启保留临时文件可查看转换源、编译日志与验证记录。'), self)
+        layout.addWidget(self._ui.widget(SubtitleLabel, tr_noop('武器转模'), self))
+        note = self._ui.widget(CaptionLabel, tr_noop('支持枪械互转、近战互转，以及近战转为非霰弹枪枪械，处理动作、声音、ADS 和材质/HUD，编译验证后生成同级 VPK。原始解包与待打包内容独立保存。开启保留临时文件可查看转换源、编译日志与验证记录。'), self)
         note.setWordWrap(True)
         layout.addWidget(note)
 
         card = CardWidget(self)
         fields = QVBoxLayout(card)
         fields.setContentsMargins(18,14,18,14)
-        fields.addWidget(BodyLabel(tr('原始 VPK'),card))
+        fields.addWidget(self._ui.widget(BodyLabel, tr_noop('原始 VPK'), card))
         row = QHBoxLayout()
         self.input_edit = LineEdit(card)
-        self.input_edit.setPlaceholderText(tr('拖入 .vpk 文件，或浏览选择'))
+        self._ui.bind(self.input_edit.setPlaceholderText, tr_noop('拖入 .vpk 文件，或浏览选择'))
         row.addWidget(self.input_edit,1)
-        self.browse_button = PushButton(tr('浏览'),card)
+        self.browse_button = self._ui.widget(PushButton, tr_noop('浏览'), card)
         self.browse_button.clicked.connect(self._browse)
         row.addWidget(self.browse_button)
         fields.addLayout(row)
-        self.source_label = BodyLabel(tr('来源武器：未解析'),card)
+        self.source_label = self._ui.widget(BodyLabel, tr_noop('来源武器：未解析'), card)
         fields.addWidget(self.source_label)
-        self.source_pistol_label=BodyLabel(tr('手枪模型选择'),card)
+        self.source_pistol_label=self._ui.widget(BodyLabel, tr_noop('手枪模型选择'), card)
         self.source_pistol_box=ComboBox(card)
         fields.addWidget(self.source_pistol_label);fields.addWidget(self.source_pistol_box)
         self._preferred_source_pistol_mode='single'
         self.resolved_source_view_model=None
         self.source_pistol_label.hide();self.source_pistol_box.hide()
-        fields.addWidget(BodyLabel(tr('目标武器'),card))
+        fields.addWidget(self._ui.widget(BodyLabel, tr_noop('目标武器'), card))
         self.target_box = ComboBox(card)
         fields.addWidget(self.target_box)
-        self.reload_loop_label=BodyLabel(tr('换弹 Loop 次数'),card)
+        self.reload_loop_label=self._ui.widget(BodyLabel, tr_noop('换弹 Loop 次数'), card)
         self.reload_loop_box=SpinBox(card);self.reload_loop_box.setRange(0,999);self.reload_loop_box.setValue(1)
-        self.reload_loop_box.setToolTip(tr('霰弹枪转其他枪械时，换弹循环重复次数；0 表示仅拼接起始和结束。总时长继续适配目标武器。'))
+        self._ui.bind(self.reload_loop_box.setToolTip, tr_noop('霰弹枪转其他枪械时，换弹循环重复次数；0 表示仅拼接起始和结束。总时长继续适配目标武器。'))
         fields.addWidget(self.reload_loop_label);fields.addWidget(self.reload_loop_box)
         self.reload_loop_label.hide();self.reload_loop_box.hide()
         self.reload_loop_box.valueChanged.connect(self.invalidate_correction)
-        fields.addWidget(BodyLabel(tr('最终 VPK 名称（留空使用默认名称）'),card))
+        fields.addWidget(self._ui.widget(BodyLabel, tr_noop('最终 VPK 名称（留空使用默认名称）'), card))
         self.output_edit = LineEdit(card)
-        self.output_edit.setPlaceholderText(tr('例如 my_weapon_rifle.vpk'))
+        self._ui.bind(self.output_edit.setPlaceholderText, tr_noop('例如 my_weapon_rifle.vpk'))
         fields.addWidget(self.output_edit)
-        self.output_label = CaptionLabel(tr('最终输出：请选择来源 VPK 和目标武器'),card)
+        self.output_label = self._ui.widget(CaptionLabel, tr_noop('最终输出：请选择来源 VPK 和目标武器'), card)
         self.output_label.setWordWrap(True)
         fields.addWidget(self.output_label)
         layout.addWidget(card)
@@ -113,51 +127,57 @@ class WeaponConversionInterface(ScrollArea):
         option_card = self.option_card = CardWidget(self)
         options = QVBoxLayout(option_card)
         options.setContentsMargins(16,12,16,12)
-        options.addWidget(BodyLabel(tr('处理选项'),option_card))
-        self.material_check = CheckBox(tr('材质隔离'),option_card)
-        self.material_check.setToolTip(tr('为材质分配独立目录，减少与其他MOD的材质冲突。'))
-        self.ads_check = CheckBox(tr('保留ADS(含MIXED)'),option_card)
-        self.ads_check.setToolTip(tr('保留MOD中的ADS及MIXED动画；关闭后移除这些动作和层引用。'))
-        self.keep_temp_check = CheckBox(tr('保留临时文件'),option_card)
-        self.keep_temp_check.setToolTip(tr('转换后保留解包、反编译和编译文件，便于检查结果。'))
-        self.l4n_check = CheckBox(tr('过剩音频转为 L4N 音频'),option_card)
-        self.l4n_check.setToolTip(tr('将目标音频槽位容纳不下的音效，另存为L4N音频副包。'))
-        self.normalize_vmt_check = CheckBox(tr('VMT规范化'),option_card)
-        self.normalize_vmt_check.setToolTip(tr('检查材质文件，修复可确定的VMT语法问题。'))
-        self.fps_check = CheckBox(tr('FPS匹配'),option_card)
-        self.fps_check.setToolTip(tr('优先使用MOD中的FPS进行换算'))
-        self.inspect_fps_check = CheckBox(tr('检视FPS排除'),option_card)
-        self.inspect_fps_check.setToolTip(tr('helping_hand、item 系列动作保留原模 FPS，不进行时长换算或 FPS 匹配。'))
-        self.melee_attack_fps_check = CheckBox(tr('近战攻击FPS保留'),option_card)
-        self.melee_attack_fps_check.setToolTip(tr('近战转近战时，攻击类动作保留原 mdl 的 FPS，不进行官方时长换算；优先级高于 FPS匹配。'))
-        self.melee_reload_fps_check=CheckBox(tr('换弹FPS保留'),option_card)
-        self.melee_reload_fps_check.setToolTip(tr('换弹播放层及 ADS 换弹动作保留各自来源动画的 FPS'))
+        options.addWidget(self._ui.widget(BodyLabel, tr_noop('处理选项'), option_card))
+        self.material_check = self._ui.widget(CheckBox, tr_noop('材质隔离'), option_card)
+        self._ui.bind(self.material_check.setToolTip, tr_noop('为材质分配独立目录，减少与其他MOD的材质冲突。'))
+        self.ads_check = self._ui.widget(CheckBox, tr_noop('保留ADS(含MIXED)'), option_card)
+        self._ui.bind(self.ads_check.setToolTip, tr_noop('保留MOD中的ADS及MIXED动画；关闭后移除这些动作和层引用。'))
+        self.keep_temp_check = self._ui.widget(CheckBox, tr_noop('保留临时文件'), option_card)
+        self._ui.bind(self.keep_temp_check.setToolTip, tr_noop('转换后保留解包、反编译和编译文件，便于检查结果。'))
+        self.l4n_check = self._ui.widget(CheckBox, tr_noop('过剩音频转为 L4N 音频'), option_card)
+        self._ui.bind(self.l4n_check.setToolTip, tr_noop('将目标音频槽位容纳不下的音效，另存为L4N音频副包。'))
+        self.normalize_vmt_check = self._ui.widget(CheckBox, tr_noop('VMT规范化'), option_card)
+        self._ui.bind(self.normalize_vmt_check.setToolTip, tr_noop('检查材质文件，修复可确定的VMT语法问题。'))
+        self.remove_decals_check = self._ui.widget(CheckBox, tr_noop('去贴花'), option_card)
+        self._ui.bind(self.remove_decals_check.setToolTip, tr_noop('为非 HUD/粒子/特效的材质 VMT 自动添加或启用 "$nodecal" "1"，避免武器沾染贴花。'))
+        self.fps_check = self._ui.widget(CheckBox, tr_noop('FPS匹配'), option_card)
+        self._ui.bind(self.fps_check.setToolTip, tr_noop('优先使用MOD中的FPS进行换算'))
+        self.inspect_fps_check = self._ui.widget(CheckBox, tr_noop('检视FPS排除'), option_card)
+        self._ui.bind(self.inspect_fps_check.setToolTip, tr_noop('helping_hand、item 系列动作保留原模 FPS，不进行时长换算或 FPS 匹配。'))
+        self.melee_attack_fps_check = self._ui.widget(CheckBox, tr_noop('近战攻击FPS保留'), option_card)
+        self._ui.bind(self.melee_attack_fps_check.setToolTip, tr_noop('近战转近战时，攻击类动作保留原 mdl 的 FPS，不进行官方时长换算；优先级高于 FPS匹配。'))
+        self.melee_reload_fps_check=self._ui.widget(CheckBox, tr_noop('换弹FPS保留'), option_card)
+        self._ui.bind(self.melee_reload_fps_check.setToolTip, tr_noop('换弹播放层及 ADS 换弹动作保留各自来源动画的 FPS'))
         self.melee_reload_fps_check.hide()
         self.melee_reload_fps_check.toggled.connect(self.invalidate_correction)
         self.ads_check.setChecked(True)
-        self.fadein_check=CheckBox(tr('推击淡入'),option_card)
+        self.fadein_check=self._ui.widget(CheckBox, tr_noop('推击淡入'), option_card)
         self.fadein_check.setChecked(False)
-        self.fadein_check.setToolTip(tr('为普通、15连及ADS/MIXED推击动画强制设置0.2秒淡入。'))
+        self._ui.bind(self.fadein_check.setToolTip, tr_noop('为普通、15连及ADS/MIXED推击动画强制设置0.2秒淡入。'))
         grid=QGridLayout();grid.setHorizontalSpacing(12);grid.setVerticalSpacing(8)
         for box,row,column in ((self.material_check,0,0),(self.normalize_vmt_check,0,1),(self.ads_check,0,2),
                                (self.l4n_check,1,0),(self.fadein_check,2,0),
                                (self.fps_check,2,1),(self.inspect_fps_check,2,2),(self.keep_temp_check,3,0),
-                               (self.melee_attack_fps_check,3,1),(self.melee_reload_fps_check,3,2)):
+                               (self.melee_attack_fps_check,3,1),(self.melee_reload_fps_check,3,2),
+                               (self.remove_decals_check,4,0)):
             box.setMinimumWidth(box.fontMetrics().horizontalAdvance(box.text())+28)
             grid.addWidget(box,row,column)
         self.audio_logic_box=ComboBox(option_card)
-        for label,value in ((tr('频率优先'),'frequency'),(tr('均衡匹配'),'balanced'),(tr('完整优先'),'complete')):
-            self.audio_logic_box.addItem(tr(label),userData=value)
-        self.audio_logic_box.setToolTip(tr('频率优先：优先保留常用音效。\n均衡匹配：保留常用音效并优化时长匹配。\n完整优先：优先减少截断。'))
+        for label,value in ((tr_noop('频率优先'),'frequency'),(tr_noop('均衡匹配'),'balanced'),(tr_noop('完整优先'),'complete')):
+            self._ui.add_option(self.audio_logic_box, label, value)
+        self._ui.bind(self.audio_logic_box.setToolTip, tr_noop('频率优先：优先保留常用音效。\n均衡匹配：保留常用音效并优化时长匹配。\n完整优先：优先减少截断。'))
         self.ik_box=ComboBox(option_card)
-        for value,label in IK_HANDLING_LABELS.items():self.ik_box.addItem(tr(label),userData=value)
-        self.ik_box.setToolTip(tr('默认：保留原有IK规则。\n单步源采样保留：保留源模型的触地IK采样曲线，不重新计算接触点。\n删除：移除IK规则。\n使用源动画：根据动画重新计算接触IK。'))
+        for value,label in IK_HANDLING_LABELS.items():self._ui.add_option(self.ik_box, label, value)
+        self._ui.bind(self.ik_box.setToolTip, tr_noop('默认：保留原有IK规则。\n单步源采样保留：保留源模型的触地IK采样曲线，不重新计算接触点。\n删除：移除IK规则。\n使用源动画：根据动画重新计算接触IK。'))
         self.ik_box.setCurrentIndex(1)
         self.audio_logic_box.setMinimumWidth(140)
         self.ik_box.setMinimumWidth(max(self.ik_box.fontMetrics().horizontalAdvance(tr(label)) for label in IK_HANDLING_LABELS.values())+52)
-        for column,(label,combo) in enumerate(((tr('音频处理逻辑'),self.audio_logic_box),(tr('IK 处理'),self.ik_box)),1):
+        self._option_captions = []
+        for column,(label,combo) in enumerate(((tr_noop('音频处理逻辑'),self.audio_logic_box),(tr_noop('IK 处理'),self.ik_box)),1):
             row=QVBoxLayout();row.setSpacing(4)
-            caption=BodyLabel(tr(label),option_card);caption.setToolTip(combo.toolTip())
+            caption = self._ui.widget(BodyLabel, label, option_card)
+            caption.setToolTip(combo.toolTip())
+            self._option_captions.append((caption, combo))
             row.addWidget(caption);row.addWidget(combo)
             grid.addLayout(row,1,column)
         for column in range(3):
@@ -166,14 +186,14 @@ class WeaponConversionInterface(ScrollArea):
         layout.addWidget(option_card)
 
         actions = QHBoxLayout()
-        self.run_button = PrimaryPushButton(tr('开始转模'),self)
+        self.run_button = self._ui.widget(PrimaryPushButton, tr_noop('开始转模'), self)
         self.run_button.clicked.connect(lambda:self.window().run_weapon_conversion(self))
         actions.addWidget(self.run_button)
-        self.cancel_button = PushButton(tr('取消'),self)
+        self.cancel_button = self._ui.widget(PushButton, tr_noop('取消'), self)
         self.cancel_button.clicked.connect(self._cancel)
         self.cancel_button.setEnabled(False)
         actions.addWidget(self.cancel_button)
-        self.correction_button=PushButton(tr('动作矫正'),self)
+        self.correction_button=self._ui.widget(PushButton, tr_noop('动作矫正'), self)
         self.correction_button.clicked.connect(lambda:self.window().open_action_correction(self))
         self.correction_button.setEnabled(False)
         actions.addWidget(self.correction_button)
@@ -183,12 +203,14 @@ class WeaponConversionInterface(ScrollArea):
         layout.addWidget(self.progress)
         self.stage_panel=CardWidget(self.scrollWidget)
         stages=QVBoxLayout(self.stage_panel);stages.setContentsMargins(0,8,0,8)
-        self.stage_label=CaptionLabel(tr('准备转换'),self.stage_panel);self.stage_label.setWordWrap(True)
+        self.stage_label=self._ui.widget(CaptionLabel, tr_noop('准备转换'), self.stage_panel);self.stage_label.setWordWrap(True)
         self.stage_progress=ProgressBar(self.stage_panel);self.stage_progress.setRange(0,100);self.stage_progress.setValue(0)
         stages.addWidget(self.stage_label);stages.addWidget(self.stage_progress)
         layout.addWidget(self.stage_panel);self.stage_panel.hide()
+        self._stage_number = None
         self._conversion_active=False;self._result_seen=False;self._completed_units=0
         self.log_card = ConversionLogCard(advanced,self)
+        self._ui.bind(self.log_card.title_label.setText, tr_noop('当前处理状态'))
         layout.addWidget(self.log_card)
         self.setWidget(self.scrollWidget)
         self.setWidgetResizable(True)
@@ -206,12 +228,29 @@ class WeaponConversionInterface(ScrollArea):
         self.set_advanced(bool(self._advanced()))
         self.set_busy(False)
 
+    def retranslate_ui(self):
+        self._ui.refresh()
+        for caption, combo in self._option_captions:
+            caption.setToolTip(combo.toolTip())
+        for index in range(self.target_box.count()):
+            target = self.target_box.itemData(index)
+            label = tr(get_weapon(target).name) if target else tr('请选择目标武器')
+            self.target_box.setItemText(index, label)
+        for index in range(self.source_pistol_box.count()):
+            mode = self.source_pistol_box.itemData(index)
+            self.source_pistol_box.setItemText(index, tr(PISTOL_MODES[mode]))
+        self.update_preview()
+        self._fit_option_labels()
+        if self._conversion_active and self._stage_number is not None:
+            self._show_stage()
+
     def _bind_processing_options(self, config):
         # Restore before connecting signals so opening the page does not save.
         self._source_config=config
         self._preferred_source_pistol_mode=config.get(config.conversion_source_pistol_mode)
         for box,item in ((self.material_check,config.conversion_isolate_materials),
                          (self.normalize_vmt_check,config.conversion_normalize_vmt),
+                         (self.remove_decals_check,config.conversion_remove_decals),
                          (self.ads_check,config.conversion_keep_ads),
                          (self.keep_temp_check,config.conversion_keep_temp),
                          (self.l4n_check,config.conversion_l4n),
@@ -230,7 +269,8 @@ class WeaponConversionInterface(ScrollArea):
 
     def _fit_option_labels(self):
         changed=False
-        for box in (self.material_check,self.normalize_vmt_check,self.ads_check,self.keep_temp_check,self.l4n_check,self.fadein_check,self.fps_check,self.inspect_fps_check,self.melee_attack_fps_check,self.melee_reload_fps_check):
+        for box in (self.material_check,self.normalize_vmt_check,self.remove_decals_check,self.ads_check,self.keep_temp_check,
+                    self.l4n_check,self.fadein_check,self.fps_check,self.inspect_fps_check,self.melee_attack_fps_check,self.melee_reload_fps_check):
             box.ensurePolished();width=box.fontMetrics().horizontalAdvance(box.text())+28
             if box.minimumWidth()!=width:box.setMinimumWidth(width);changed=True
         self.ik_box.ensurePolished()
@@ -313,7 +353,7 @@ class WeaponConversionInterface(ScrollArea):
                 self._show_unsupported_notice()
         elif package is not None:
             self.set_package(package)
-            self.log_card.append(f'[详情] {package.entry_count} 个文件；{len(package.view_models)} 个 v 模型')
+            self.log_card.append(tr('[详情] {value0:d} 个文件；{value1:d} 个 v 模型', value0=package.entry_count, value1=len(package.view_models)))
 
     def _fill_targets(self):
         previous = self.target_box.currentData()
@@ -343,7 +383,7 @@ class WeaponConversionInterface(ScrollArea):
         modes=self.package.source_pistol_modes if self.package else ()
         self.source_pistol_box.blockSignals(True);self.source_pistol_box.clear()
         if modes:
-            for mode,label in (('single',tr('单持')),('dual',tr('双持'))):
+            for mode, label in PISTOL_MODES.items():
                 if mode in modes:self.source_pistol_box.addItem(tr(label),userData=mode)
             preferred=self._preferred_source_pistol_mode
             self.source_pistol_box.setCurrentIndex(next((i for i in range(self.source_pistol_box.count())
@@ -372,7 +412,7 @@ class WeaponConversionInterface(ScrollArea):
                 model=tr('；模型：{path}', path=self.resolved_source_view_model) if self.package.weapon.id=='pistol' else ''
                 self.source_label.setText(tr('来源武器：{name}{model}', name=tr(self.package.weapon.name), model=model))
             except ValueError as error:
-                self.source_label.setText(display_text(str(error)));self.run_button.setEnabled(False);return
+                self.source_label.setText(str(error));self.run_button.setEnabled(False);return
         target = self.target_box.currentData()
         compose=bool(self.package and self.package.weapon.id in SHOTGUN_IDS and target and target not in SHOTGUN_IDS)
         self.reload_loop_label.setVisible(compose);self.reload_loop_box.setVisible(compose)
@@ -383,7 +423,7 @@ class WeaponConversionInterface(ScrollArea):
                 self._valid_output = True
                 if output.exists():self.output_label.setText(tr('结果文件已存在，请更改名称：{path}', path=output))
             except ValueError as error:
-                self.output_label.setText(display_text(str(error)))
+                self.output_label.setText(str(error))
         else:
             self.output_label.setText(tr('最终输出：请选择来源 VPK 和目标武器'))
         self.run_button.setEnabled(not self._busy and self._valid_output)
@@ -400,7 +440,10 @@ class WeaponConversionInterface(ScrollArea):
 
     def set_busy(self, busy):
         self._busy = busy
-        for widget in (self.input_edit,self.browse_button,self.source_pistol_box,self.target_box,self.reload_loop_box,self.output_edit,self.keep_temp_check,self.ads_check,self.material_check,self.l4n_check,self.normalize_vmt_check,self.audio_logic_box,self.ik_box,self.fadein_check,self.fps_check,self.inspect_fps_check,self.melee_attack_fps_check,self.melee_reload_fps_check):
+        for widget in (self.input_edit,self.browse_button,self.source_pistol_box,self.target_box,self.reload_loop_box,
+                       self.output_edit,self.keep_temp_check,self.ads_check,self.material_check,self.l4n_check,
+                       self.normalize_vmt_check,self.remove_decals_check,self.audio_logic_box,self.ik_box,self.fadein_check,
+                       self.fps_check,self.inspect_fps_check,self.melee_attack_fps_check,self.melee_reload_fps_check):
             widget.setEnabled(not busy)
         self.keep_temp_check.setEnabled(not busy and bool(self._advanced()))
         self.fps_check.setEnabled(not busy and bool(self._advanced()))
@@ -428,8 +471,9 @@ class WeaponConversionInterface(ScrollArea):
         self._conversion_options=options
         self._conversion_identity=self._correction_identity()
         self._fit_option_labels()
+        self._stage_number = None
         self._conversion_active=True;self._result_seen=False;self._completed_units=0;self._unsupported_notice_seen=False
-        self.stage_progress.setValue(0);self.stage_label.setText(tr('准备转换：0/9 阶段已完成'))
+        self.stage_progress.setValue(0);self._ui.bind(self.stage_label.setText, tr_noop('准备转换：0/9 阶段已完成'))
         self.stage_panel.show()
         QTimer.singleShot(0,lambda:self.ensureWidgetVisible(self.stage_panel,0,12))
 
@@ -438,18 +482,30 @@ class WeaponConversionInterface(ScrollArea):
 
     def on_stage_progress(self,message):
         if not self._conversion_active:return
-        match=re.match(r'^\[阶段\]\s+([1-9])/9(?:\s|$)',message)
+        marker, _, stage = message.partition(' ')
+        if marker not in STAGE_MARKERS:
+            return
+        match=re.match(r'^([1-9])/9(?:\s|$)',stage)
         if not match:return
         completed=int(match[1])-1
         if completed<self._completed_units:return
         self._completed_units=completed
         self.stage_progress.setValue(completed*100//9)
-        self.stage_label.setText(tr('{stage}；{count}/9 阶段已完成', stage=display_text(message.removeprefix('[阶段]').strip()), count=completed))
+        self._stage_number = completed + 1
+        # A queued log keeps its original language. The live label uses the
+        # current language even if the worker emitted this stage before a switch.
+        self._show_stage(stage if marker == tr('[阶段]') else None)
+
+    def _show_stage(self, stage=None):
+        if stage is None:
+            stage = tr(CONVERSION_STAGES[self._stage_number]).replace('/7 ', '/9 ', 1)
+        self.stage_label.setText(tr('{stage}；{count}/9 阶段已完成', stage=stage, count=self._completed_units))
 
     def finish_worker(self,summary):
         if self._conversion_active and not self._result_seen:
-            cancelled='取消' in summary
-            self.stage_label.setText(tr('转换已取消') if cancelled else tr('转换失败'))
+            cancel_event = getattr(self.window(), '_cancel_event', None)
+            cancelled = cancel_event is not None and cancel_event.is_set()
+            self._ui.bind(self.stage_label.setText, tr_noop('转换已取消') if cancelled else tr_noop('转换失败'))
             self._conversion_active=False
             self._show_completion_notice(False,cancelled)
 
@@ -463,7 +519,7 @@ class WeaponConversionInterface(ScrollArea):
     def _show_unsupported_notice(self):
         if getattr(self,'_unsupported_notice_seen',False):return
         self._unsupported_notice_seen=True
-        InfoBar.error(tr('转模已跳过'),display_text(UNSUPPORTED_VIEW_MODEL_MESSAGE),isClosable=False,duration=5000,
+        InfoBar.error(tr('转模已跳过'),tr(UNSUPPORTED_VIEW_MODEL_MESSAGE),isClosable=False,duration=5000,
                       position=InfoBarPosition.TOP_RIGHT,parent=self.window())
 
     def set_result(self, result):
@@ -479,16 +535,16 @@ class WeaponConversionInterface(ScrollArea):
         if self._conversion_active:
             self._result_seen=True;self._conversion_active=False
             if result.success and result.published:
-                self.stage_progress.setValue(100);self.stage_label.setText(tr('转换完成：9/9 阶段已完成，VPK 已发布'))
-            elif result.unsupported_view_model:self.stage_label.setText(tr('转换已跳过：不支持此类 MOD'))
-            elif result.cancelled:self.stage_label.setText(tr('转换已取消'))
-            elif result.success:self.stage_label.setText(tr('转换尚未发布'))
-            else:self.stage_label.setText(tr('转换失败'))
+                self.stage_progress.setValue(100);self._ui.bind(self.stage_label.setText, tr_noop('转换完成：9/9 阶段已完成，VPK 已发布'))
+            elif result.unsupported_view_model:self._ui.bind(self.stage_label.setText, tr_noop('转换已跳过：不支持此类 MOD'))
+            elif result.cancelled:self._ui.bind(self.stage_label.setText, tr_noop('转换已取消'))
+            elif result.success:self._ui.bind(self.stage_label.setText, tr_noop('转换尚未发布'))
+            else:self._ui.bind(self.stage_label.setText, tr_noop('转换失败'))
             if result.unsupported_view_model:
                 self.invalidate_package()
                 self._show_unsupported_notice()
             else:self._show_completion_notice(result.success and result.published,result.cancelled)
-        for warning in result.warnings:self.log_card.append('[详情] 警告：'+warning)
+        for warning in result.warnings:self.log_card.append(tr('[详情] 警告：{warning}', warning=warning))
         if result.work_dir:self.log_card.append(tr('保留的临时文件：')+str(result.work_dir))
 
     def _correction_identity(self):

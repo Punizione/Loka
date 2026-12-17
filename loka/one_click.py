@@ -24,9 +24,11 @@ import tempfile
 from dataclasses import dataclass, field, replace
 from typing import Callable, Optional
 
+from .i18n import tr
 from .decompiler import DecompileOptions, MdlDecompiler, DecompileResult
 from .compile_game import prepare_compile_game, apply_nekomdl_max_bones
 from .process_limits import exception_text
+from .qc_preflight import prepare_one_click_qc
 
 __all__ = [
     "OneClickResult",
@@ -171,7 +173,8 @@ def _fix_melee_layer_fadein(qc_path: str, log: Callable[[str], None]) -> None:
         if not any(not t.quoted and t.value.lower()=='activity' and i+1<len(tokens)
                    and tokens[i+1].value.upper() in activities for i,t in enumerate(tokens)):continue
         fades=[i for i,t in enumerate(tokens) if not t.quoted and t.value.lower()=='fadein']
-        if any(i+1>=len(tokens) for i in fades):raise ValueError('QC fadein 缺少参数: '+command.name)
+        if any(i+1>=len(tokens) for i in fades):
+            raise ValueError(tr('QC fadein 缺少参数: {0}', command.name))
         if fades:
             try:unchanged=len(fades)==1 and float(tokens[fades[0]+1].value)==0.2
             except ValueError:unchanged=False
@@ -183,11 +186,11 @@ def _fix_melee_layer_fadein(qc_path: str, log: Callable[[str], None]) -> None:
         else:
             closing=next(t for t in reversed(_tokens(command.text)) if not t.quoted and t.value=='}')
             patches.append((start+closing.start,start+closing.start,'\n\tfadein 0.200000\n'))
-            changed.append(f'{command.name}: 补充 fadein 0.2（原 QC 无 fadein 行）')
+            changed.append(tr('{0}: 补充 fadein 0.2（原 QC 无 fadein 行）', command.name))
     if changed:
         with open(qc_path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(_patch(text,patches))
-        log(f"    处理淡入: {len(changed)} 处推击动画已改为 fadein 0.2")
+        log(tr('    处理淡入: {0} 处推击动画已改为 fadein 0.2', len(changed)))
         for line in changed:
             log("      " + line)
 
@@ -208,13 +211,12 @@ def run_one_click(
     result.dec_dir = os.path.abspath(output_path) if output_path else os.path.join(mdl_dir, "dec")
     result.source_dir = os.path.join(mdl_dir, "source")
     dec_mdl_path = os.path.join(result.source_dir, os.path.basename(result.mdl_path))
-    qc_path = os.path.join(result.dec_dir, stem + ".qc")
 
     def fail(message: str, restore: bool = False) -> OneClickResult:
         result.errors.append(message)
-        log("    错误: " + message)
+        log(tr('    错误: {0}', message))
         if restore:
-            log("    一键处理: 恢复原始模型 ...")
+            log(tr("    一键处理: 恢复原始模型 ..."))
             _move_model_files(result.source_dir, stem, mdl_dir)
         return result
 
@@ -223,46 +225,50 @@ def run_one_click(
     game_dir = ""
     if exe_path:
         if not os.path.isfile(exe_path):
-            return fail(f"studiomdl.exe 不存在: {exe_path}")
+            return fail(tr('studiomdl.exe 不存在: {0}', exe_path))
         game_dir = find_game_dir(
             game_path.strip() or os.path.dirname(os.path.dirname(exe_path))
         ) or ""
     elif game_path.strip():
         exe_path, found_game_dir = find_studiomdl(game_path.strip())
         if not exe_path:
-            return fail(f"在游戏路径中未找到 studiomdl.exe: {game_path.strip()}")
+            return fail(tr('在游戏路径中未找到 studiomdl.exe: {0}', game_path.strip()))
         game_dir = found_game_dir or ""
-        log(f"    使用 studiomdl.exe: {exe_path}")
+        log(tr('    使用 studiomdl.exe: {0}', exe_path))
     else:
-        return fail("需要提供游戏路径或 studiomdl.exe 路径")
+        return fail(tr("需要提供游戏路径或 studiomdl.exe 路径"))
     if not game_dir or not os.path.isdir(game_dir):
         return fail(
-            f"未找到包含 gameinfo.txt 的游戏目录（编译需要 -game 参数），"
-            f"游戏路径: {game_path.strip() or os.path.dirname(exe_path)}"
+            tr('未找到包含 gameinfo.txt 的游戏目录（编译需要 -game 参数），游戏路径: {0}',
+               game_path.strip() or os.path.dirname(exe_path))
         )
 
     # 2. Back up the original model + companions into <mdl dir>/source.
-    log("    备份原始模型到 " + result.source_dir)
+    log(tr('    备份原始模型到 {0}', result.source_dir))
     moved = _move_model_files(mdl_dir, stem, result.source_dir)
     if not any(os.path.basename(path) == os.path.basename(result.mdl_path) for path in moved):
-        return fail(f"未找到原始模型文件: {result.mdl_path}", restore=True)
+        return fail(tr('未找到原始模型文件: {0}', result.mdl_path), restore=True)
 
     try:
         # 3. Decompile (from the backup location) into <mdl dir>/dec.
-        log(f"    反编译 {os.path.basename(dec_mdl_path)} -> {result.dec_dir}")
+        log(tr('    反编译 {0} -> {1}', os.path.basename(dec_mdl_path), result.dec_dir))
         decompiler = MdlDecompiler(replace(options, game_path=game_dir))
         result.decompile_result = decompiler.decompile(
             dec_mdl_path, result.dec_dir, progress=log
         )
         for error in result.decompile_result.errors:
-            log(f"    警告: 反编译报告错误: {error}")
+            log(tr('    警告: 反编译报告错误: {0}', error))
         if not result.decompile_result.success:
-            return fail("反编译失败，已恢复原始模型。", restore=True)
-        if options.melee_layer_fadein_fix and os.path.isfile(qc_path):
+            return fail(tr("反编译失败，已恢复原始模型。"), restore=True)
+        if not result.decompile_result.qc_file:
+            return fail(tr("反编译未生成 QC，已恢复原始模型。"), restore=True)
+        editable = options.melee_layer_fadein_fix or os.path.basename(exe_path).lower() == 'nekomdl.exe'
+        qc_path = str(prepare_one_click_qc(result.decompile_result.qc_file, editable=editable))
+        if options.melee_layer_fadein_fix:
             _fix_melee_layer_fadein(qc_path, log)
 
         # 4. Compile with studiomdl.
-        log(f"    编译 {qc_path}")
+        log(tr('    编译 {0}', qc_path))
         compile_game = game_dir
         if result.decompile_result.model_role in ("viewmodel", "animation_library"):
             stage = tempfile.mkdtemp(prefix=".loka_compile_", dir=result.dec_dir)
@@ -281,19 +287,19 @@ def run_one_click(
         if process.returncode != 0:
             for line in (process.stderr or "").splitlines()[-4:]:
                 log("    studiomdl: " + line)
-            return fail(f"studiomdl 退出码 {process.returncode}，已恢复原始模型。", restore=True)
+            return fail(tr('studiomdl 退出码 {0}，已恢复原始模型。', process.returncode), restore=True)
 
         # 5. Move the compiled model back next to the original's location.
         output_dir = os.path.join(compile_game, "models", _qc_model_subdir(qc_path))
         compiled = _move_model_files(output_dir, stem, mdl_dir)
         if not any(path.lower().endswith(".mdl") for path in compiled):
             return fail(
-                f"studiomdl 退出码 0 但未在 {output_dir} 找到编译产物，已恢复原始模型。",
+                tr('studiomdl 退出码 0 但未在 {0} 找到编译产物，已恢复原始模型。', output_dir),
                 restore=True,
             )
         result.compiled_files = [os.path.basename(path) for path in compiled]
-        log("    编译完成: " + ", ".join(result.compiled_files))
+        log(tr('    编译完成: {0}', ", ".join(result.compiled_files)))
         result.succeeded = True
         return result
     except Exception as error:  # noqa: BLE001 - the backup must always be restored
-        return fail(f"一键处理异常: {exception_text(error)}", restore=True)
+        return fail(tr('一键处理异常: {0}', exception_text(error)), restore=True)

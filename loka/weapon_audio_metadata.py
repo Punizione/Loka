@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 import json
+from .i18n import tr
 from .vpk import safe_archive_path
 
 PCM_WIDTHS={'pcm_u8':1,'pcm_s16le':2,'pcm_s24le':3,'pcm_s32le':4,'pcm_f32le':4,'pcm_f64le':8}
@@ -38,7 +39,7 @@ def target_wave_metadata(path,*,records=None):
     key=safe_archive_path(path.replace('\\','/')).lower()
     if records is None:records=load_target_metadata()
     if key in records:return validate_target(records[key])
-    raise ValueError('内置官方音频元数据缺少条目: '+key)
+    raise ValueError(tr('内置官方音频元数据缺少条目: {0}', key))
 
 
 def load_target_metadata(*,paths=None):

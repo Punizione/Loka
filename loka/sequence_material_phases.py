@@ -1,6 +1,8 @@
 """Extract authored UV-local construction stages from complete VTF timelines."""
 from __future__ import annotations
 
+from .i18n import tr
+
 WIRE = 0
 WHITE_MODEL = 1
 PRINT_HEAD = 2
@@ -24,7 +26,7 @@ def extract_phase_maps(frames, rule, *, cancelled=lambda: False):
     from .sequence_material_vtf import check_cancel
     pixels = rule.size * rule.size
     if len(frames) != rule.frames or any(len(frame) != pixels * 4 for frame in frames):
-        raise ValueError('材质阶段参考帧长度无效。')
+        raise ValueError(tr('材质阶段参考帧长度无效。'))
     if rule.layer == 'normal':
         return tuple(bytes([MATERIAL]) * pixels for _ in frames)
     phases = [bytearray(pixels) for _ in frames]

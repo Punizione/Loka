@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from typing import Iterable
+import unicodedata
+from typing import Iterable, NamedTuple
 
 __all__ = [
     "DIRECTORY_SEPARATOR",
@@ -23,6 +24,8 @@ __all__ = [
     "create_animation_smd_relative_path_file_name",
     "create_corrective_animation_name",
     "create_corrective_animation_smd_relative_path_file_name",
+    "clean_qc_name",
+    "plan_qc_names",
     "get_vrd_file_name",
     "get_vta_file_name",
     "create_physics_smd_file_name",
@@ -47,7 +50,7 @@ class SmdFileNameRegistry:
 
     def __init__(self) -> None:
         self.theSmdFileNames: list[str] = []
-        self.corrective_paths: dict[tuple[str,str,bool],str] = {}
+        self.corrective_paths: dict[tuple[str, str | int, bool], str] = {}
 
     def clear(self) -> None:
         self.theSmdFileNames.clear()
@@ -343,13 +346,17 @@ def create_corrective_animation_smd_relative_path_file_name(
     *,
     registry: SmdFileNameRegistry | None = None,
     place_in_subfolder: bool = True,
+    descriptor=None,
 ) -> str:
     """Implement ``CreateCorrectiveAnimationSmdRelativePathFileName``.
 
     Cache the physical name separately from its logical QC symbol so malformed
     Windows filename characters cannot prevent conversion's QC preflight.
     """
-    key=(model_name,given_animation_smd_relative_path_file_name,place_in_subfolder)
+    # A label can denote several distinct descriptors and can change at QC
+    # preflight. QC and SMD writers share the same registry and decoded objects.
+    key=(model_name, id(descriptor) if descriptor is not None else given_animation_smd_relative_path_file_name,
+         place_in_subfolder)
     if registry is not None and key in registry.corrective_paths:
         return registry.corrective_paths[key]
     file_name=create_corrective_animation_name(given_animation_smd_relative_path_file_name)
@@ -359,6 +366,117 @@ def create_corrective_animation_smd_relative_path_file_name(
     relative+='.smd'
     if registry is not None:registry.corrective_paths[key]=relative
     return relative
+
+
+def clean_qc_name(value):
+    return ''.join(c for c in value if c not in '"\'`“”‘’'
+                   and unicodedata.category(c) not in ('Cc', 'Cf')).strip()
+
+
+class QcNameChange(NamedTuple):
+    model: str
+    kind: str
+    index: int
+    item: object
+    attribute: str
+    original: str
+    repaired: str
+
+
+def plan_qc_names(models) -> list[QcNameChange]:
+    """Allocate declarations before resolving subtract references by descriptor.
+
+    Return field changes without modifying the source. A plain export uses
+    them for QC only. Conversion applies them to the facts used by its planner.
+    """
+    declarations = {kind: [] for kind in ('sequence', 'weightlist', 'corrective', 'animation')}
+    reserved = set()
+    for model, data in models:
+        for kind, items in (('sequence', getattr(data, 'theSequenceDescs', None)),
+                            ('weightlist', getattr(data, 'theWeightLists', None)),
+                            ('animation', getattr(data, 'theAnimationDescs', None))):
+            for index, item in enumerate(items or ()):
+                attr = 'theName'
+                if kind == 'animation' and getattr(item, 'theSemanticAnimationName', ''):
+                    attr = 'theSemanticAnimationName'
+                value = getattr(item, attr, '')
+                declarations[kind].append((model, index, item, attr, value))
+                if value and clean_qc_name(value) == value:
+                    reserved.add(value.casefold())
+                corrective = getattr(item, 'theCorrectiveAnimationSymbol', '')
+                if corrective:
+                    declarations['corrective'].append((model, index, item, 'theCorrectiveAnimationSymbol', corrective))
+                    if clean_qc_name(corrective) == corrective:
+                        reserved.add(corrective.casefold())
+
+    suffixes = {}
+
+    def allocate(base):
+        candidate = base
+        key = base.casefold()
+        number = suffixes.get(key, 0)
+        while candidate.casefold() in reserved:
+            number += 1
+            candidate = f'{base}_loka_{number}'
+        reserved.add(candidate.casefold())
+        suffixes[key] = number
+        return candidate
+
+    changes = []
+    assigned = {}
+
+    def assign(model, kind, index, item, attr, old, new):
+        assigned[id(item), attr] = new
+        if old != new:
+            changes.append(QcNameChange(model, kind, index, item, attr, old, new))
+
+    # Sequence labels override the same label in includes. Preserve that
+    # relationship, including after cleaning. Local duplicates remain distinct.
+    cleaned = {}
+    local_sequences = set()
+    used = set()
+    for kind, fields in declarations.items():
+        for model, index, item, attr, old in fields:
+            name = clean_qc_name(old)
+            implied = kind == 'animation' and attr == 'theName' and old.startswith('@')
+            if kind == 'animation' and not implied and name.startswith('@'):
+                name = name.lstrip('@')
+            if kind == 'animation' and not name:
+                name = allocate(f'loka_anim_{index}')
+            elif name != old or not name:
+                key = old.casefold(), kind
+                if key not in cleaned:
+                    cleaned[key] = allocate(name or 'loka_unnamed')
+                name = cleaned[key]
+            if not implied:
+                key = name.casefold()
+                if kind == 'sequence':
+                    if (model, key) in local_sequences:
+                        name = allocate(name)
+                    local_sequences.add((model, key))
+                elif key in used:
+                    name = allocate(name.lstrip('@') or 'loka_unnamed')
+                used.add(name.casefold())
+            assign(model, kind, index, item, attr, old, name)
+            if attr == 'theSemanticAnimationName' and not item.theName:
+                # Conversion's sequence planner reads the descriptor label too.
+                assign(model, kind, index, item, 'theName', '', name)
+
+    for kind in ('animation', 'sequence'):
+        for model, index, item, _, _ in declarations[kind]:
+            owner = item if kind == 'animation' else getattr(item, 'theSubtractAnimationDesc', None)
+            if owner is None:
+                continue
+            base = getattr(owner, 'theSubtractCorrectionBaseDesc', None)
+            if base is None:
+                target = assigned.get((id(owner), 'theCorrectiveAnimationSymbol'))
+            else:
+                target = assigned.get((id(base), 'theSemanticAnimationName')) or assigned[id(base), 'theName']
+            for attr in ('theCorrectiveAnimationName', 'theSemanticSubtractName'):
+                old = getattr(item, attr, '')
+                if old and target:
+                    assign(model, kind, index, item, attr, old, target)
+    return changes
 
 
 def get_vrd_file_name(model_name: str) -> str:

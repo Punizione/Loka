@@ -1,30 +1,31 @@
 """Patch typed PCF material references without reserializing particle values."""
 import re,struct
+from .i18n import tr
 from .material_text import resource_key
 
 
 def _parse(data):
     header=re.match(rb'<!--\s*dmx encoding binary ([2345]) format pcf [12]\s*-->\r?\n\0',data)
-    if not header:raise ValueError('尚不支持此 PCF/DMX 编码，不能安全分离粒子材质')
+    if not header:raise ValueError(tr('尚不支持此 PCF/DMX 编码，不能安全分离粒子材质'))
     version=int(header[1]);position=header.end();count_fmt='<i' if version>=4 else '<h';index_fmt='<i' if version>=5 else '<h'
     def take(size):
         nonlocal position
-        if size<0 or position+size>len(data):raise ValueError('PCF 数据越界或不完整')
+        if size<0 or position+size>len(data):raise ValueError(tr('PCF 数据越界或不完整'))
         start=position;position+=size;return data[start:position]
     def number(fmt):return struct.unpack(fmt,take(struct.calcsize(fmt)))[0]
     def count(fmt='<i'):
         value=number(fmt)
-        if value<0 or value>len(data):raise ValueError('PCF 数量字段无效')
+        if value<0 or value>len(data):raise ValueError(tr('PCF 数量字段无效'))
         return value
     def cstring():
         end=data.find(b'\0',position)
-        if end<0:raise ValueError('PCF 字符串未闭合')
+        if end<0:raise ValueError(tr('PCF 字符串未闭合'))
         return take(end-position+1)[:-1]
     dictionary_start=position;strings=[cstring() for _ in range(count(count_fmt))];dictionary_end=position
     def indexed():
         index=number(index_fmt)
         if index==-1:return b''
-        if not 0<=index<len(strings):raise ValueError('PCF 字符串索引无效')
+        if not 0<=index<len(strings):raise ValueError(tr('PCF 字符串索引无效'))
         return strings[index]
     elements=count();types=[]
     for _ in range(elements):
@@ -34,14 +35,14 @@ def _parse(data):
     for element in range(elements):
         for _ in range(count()):
             key=indexed();code=number('<B');array=code>14;kind=code-14 if array else code
-            if kind not in range(1,15) or (version==2 and kind==7):raise ValueError('PCF 属性类型不支持')
+            if kind not in range(1,15) or (version==2 and kind==7):raise ValueError(tr('PCF 属性类型不支持'))
             payload_start=position;length=count() if array else 1;values=[];spans=[]
             for _ in range(length):
                 start=position
                 if kind==1:
                     index=number('<i')
                     if index==-2:cstring()
-                    elif index<-2 or index>=elements:raise ValueError('PCF 元素索引无效')
+                    elif index<-2 or index>=elements:raise ValueError(tr('PCF 元素索引无效'))
                 elif kind==5:
                     value=indexed() if version>=4 and not array else cstring()
                     values.append(value);spans.append((start,position))
@@ -49,7 +50,7 @@ def _parse(data):
                 else:take(sizes[kind])
             attributes.append({'element':element,'key':key,'code':code,'values':values,'spans':spans,
                                'payload':data[payload_start:position]})
-    if position!=len(data):raise ValueError('PCF 存在未解析的尾部数据')
+    if position!=len(data):raise ValueError(tr('PCF 存在未解析的尾部数据'))
     return attributes,strings,dictionary_start,dictionary_end,count_fmt,index_fmt,version
 
 
@@ -79,7 +80,7 @@ def patch_pcf_materials(data,mapping):
                 if new not in added:added.append(new)
                 index=len(strings)+added.index(new)
                 try:replacement=struct.pack(index_fmt,index)
-                except struct.error as error:raise ValueError('PCF 字符串字典容量不足') from error
+                except struct.error as error:raise ValueError(tr('PCF 字符串字典容量不足')) from error
             else:replacement=new+b'\0'
             changes.append((*span,replacement));edits.append({'key':'PCF.material','element':attribute['element'],'source':text,'target':target})
     if not changes:return data,[]

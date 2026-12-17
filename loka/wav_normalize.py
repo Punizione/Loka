@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import UUID
 import errno,hashlib,os,struct,subprocess,tempfile,threading,time
+from .i18n import tr
 from .weapon_audio_metadata import WaveMetadata,PCM_WIDTHS,validate_target
 from .ffmpeg_setup import find_ffmpeg, UNAVAILABLE_MESSAGE
 
@@ -112,7 +113,7 @@ def _parse(data):
         subformat=UUID(bytes_le=fmt_extension[8:24])
         tag={UUID('00000001-0000-0010-8000-00aa00389b71'):1,
              UUID('00000003-0000-0010-8000-00aa00389b71'):3}.get(subformat)
-        if tag is None:raise UnsupportedWaveFormatError(f'WAV 格式尚未支持：0xFFFE，SubFormat={subformat}')
+        if tag is None:raise UnsupportedWaveFormatError(tr('WAV 格式尚未支持：0xFFFE，SubFormat={0}', subformat))
         # Samples is a union: it describes precision only for PCM/float.
         if not 1<=valid_bits<=bits:raise ValueError('Invalid WAV extensible valid bits')
         if tag==3 and valid_bits!=bits:raise ValueError('Invalid WAV extensible float precision')
@@ -121,13 +122,13 @@ def _parse(data):
     if tag in (1,3):
         codecs={(1,8):'pcm_u8',(1,16):'pcm_s16le',(1,24):'pcm_s24le',(1,32):'pcm_s32le',(3,32):'pcm_f32le',(3,64):'pcm_f64le'}
         codec=codecs.get((tag,bits))
-        if codec is None:raise UnsupportedWaveFormatError(f'WAV 格式尚未支持：PCM/float tag=0x{tag:04X}，bits={bits}')
+        if codec is None:raise UnsupportedWaveFormatError(tr('WAV 格式尚未支持：PCM/float tag=0x{0:04X}，bits={1}', tag, bits))
         width=bits//8
         if alignment!=width*channels or byte_rate!=rate*alignment or size%alignment:raise ValueError('Invalid PCM frame alignment')
         frames=size//alignment
     else:
         codec={2:'adpcm_ms',17:'adpcm_ima_wav',85:'mp3'}.get(tag)
-        if codec is None:raise UnsupportedWaveFormatError(f'WAV 格式尚未支持：tag=0x{tag:04X}')
+        if codec is None:raise UnsupportedWaveFormatError(tr('WAV 格式尚未支持：tag=0x{0:04X}', tag))
         width=None;frames=fact
     return codec,channels,rate,width,frames,offset,data[offset:offset+size],channel_mask
 
@@ -165,7 +166,7 @@ def _recover_info(data,position):
         if body<boundary<body+size and boundary!=normal and has_header:
             kind=data[cursor:cursor+4].decode('ascii')
             difference=normal-boundary
-            detail=f'{kind} 空字符串长度声明 {size}，实际含填充 {boundary-body} 字节'
+            detail=tr('{0} 空字符串长度声明 {1}，实际含填充 {2} 字节', kind, size, boundary-body)
             pending.append((boundary,missing+difference,reasons+(detail,)))
     if len(matches)!=1:raise ValueError('Unverified WAV LIST/INFO damage')
     return matches[0]
@@ -196,7 +197,7 @@ def _recover_container(data):
         if kind==b'LIST':
             end,shortfall,reasons=_recover_info(data,position)
             missing+=shortfall
-            reason='；'.join(reasons) or '随损坏尾部元数据一并移除有效 LIST/INFO'
+            reason=tr('；').join(reasons) or tr('随损坏尾部元数据一并移除有效 LIST/INFO')
             declared_bytes=8+amount+(amount&1)
             # Shortened fields may also have lost their original alignment pad.
             if not shortfall:end+=(amount&1)
@@ -209,7 +210,7 @@ def _recover_container(data):
             for byte in header[6:10]:inner_size=(inner_size<<7)|byte
             footer=10 if header[3]==4 and header[5]&16 else 0
             if 10+inner_size+footer>amount:raise ValueError('Truncated inner WAV id3 tag')
-            reason='随损坏 LIST/INFO 一并移除完整 id3 元数据'
+            reason=tr('随损坏 LIST/INFO 一并移除完整 id3 元数据')
         else:raise ValueError('Unsupported trailing WAV chunk during recovery')
         if end>len(data) or end<=position:raise ValueError('Truncated trailing WAV metadata')
         removed.append(RemovedWaveChunk(kind.decode('ascii'),position,declared_bytes,end-position,reason))
@@ -217,7 +218,7 @@ def _recover_container(data):
     declared=8+struct.unpack_from('<I',data,4)[0]
     if not missing or declared-len(data) not in (0,missing):raise ValueError('Unexplained WAV physical length mismatch')
     repair=WaveContainerRepair(hashlib.sha256(data).hexdigest(),declared,len(data),len(data)-tail,tuple(removed),
-        'PCM fmt/data 完整且帧对齐；尾部 INFO 空字符串长度失配已由唯一元数据布局验证，内存重封装 fmt/data')
+        tr('PCM fmt/data 完整且帧对齐；尾部 INFO 空字符串长度失配已由唯一元数据布局验证，内存重封装 fmt/data'))
     return clean,parsed,repair
 
 
@@ -227,12 +228,12 @@ def _prepare_wave(data):
     except ValueError as original:
         try:return _recover_container(data)
         except ValueError:
-            raise ValueError('WAV 容器校验失败，无法安全恢复：'+str(original)) from original
+            raise ValueError(tr('WAV 容器校验失败，无法安全恢复：{0}', original)) from original
 
 
 def _decode(data,codec,channels,rate,limit,ffmpeg_path,cancelled,*,_short_retry=False,_details=None):
     executable=find_ffmpeg(ffmpeg_path)
-    if not executable:raise FileNotFoundError(UNAVAILABLE_MESSAGE)
+    if not executable:raise FileNotFoundError(tr(UNAVAILABLE_MESSAGE))
     raw_format='u8' if codec=='pcm_u8' else 's16le'
     kept=bytearray();total=[0];errors=[];stderr=bytearray()
     with tempfile.TemporaryDirectory(prefix='loka_audio_') as folder:
@@ -244,7 +245,7 @@ def _decode(data,codec,channels,rate,limit,ffmpeg_path,cancelled,*,_short_retry=
         except OSError as error:
             if (isinstance(error,(FileNotFoundError,PermissionError)) or error.errno in (errno.ENOEXEC,errno.ENOENT,errno.EACCES)
                     or getattr(error,'winerror',None) in (126,193,216)):
-                raise FileNotFoundError(UNAVAILABLE_MESSAGE) from error
+                raise FileNotFoundError(tr(UNAVAILABLE_MESSAGE)) from error
             raise
         def read(handle,output):
             try:

@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from .i18n import tr
 from .action_arms import _CACHE_LOCK, _context, _materials
 from .action_preview import PreviewModel
 from .action_rules import _rules
@@ -23,7 +24,11 @@ from .weapon_sequences import get_profile
 class OriginalAsset:
     model: PreviewModel
     materials: tuple
-    label: str
+    display_name: str
+
+    @property
+    def label(self):
+        return tr(self.display_name)
 
 
 def with_original_assets(payload, *, cancelled=None):
@@ -48,7 +53,7 @@ def with_original_assets(payload, *, cancelled=None):
 
 def _check(cancelled):
     if cancelled and cancelled():
-        raise InterruptedError('原版动作对比载入已取消。')
+        raise InterruptedError(tr('原版动作对比载入已取消。'))
 
 
 def _weapon(profile_id):
@@ -65,7 +70,7 @@ def load_official_viewmodel(profile_id, game_path, cancelled=None):
     with _CACHE_LOCK:
         _check(cancelled)
         if not game_path or not Path(game_path).is_dir():
-            raise ValueError('请先设置有效的求生之路 2 游戏目录，再载入原版对比。')
+            raise ValueError(tr('请先设置有效的求生之路 2 游戏目录，再载入原版对比。'))
         context = _context(game_path)
         resolver = context.resolver
         if key not in context.models:
@@ -77,9 +82,9 @@ def load_official_viewmodel(profile_id, game_path, cancelled=None):
                 if content is not None:
                     files[relative] = content
             if key not in files:
-                raise ValueError('原版游戏中未找到目标武器 V 模: ' + key)
+                raise ValueError(tr('原版游戏中未找到目标武器 V 模: {0}', key))
             if stem+'.vvd' not in files or stem+'.dx90.vtx' not in files:
-                raise ValueError('原版 V 模缺少配套 VVD / DX90.VTX: ' + key)
+                raise ValueError(tr('原版 V 模缺少配套 VVD / DX90.VTX: {0}', key))
             with tempfile.TemporaryDirectory(prefix='loka_official_viewmodel_') as folder:
                 root = Path(folder)
                 for relative, content in files.items():
@@ -180,7 +185,7 @@ def sample_sequence_frame(model, sequence_index, elapsed, loop=False):
     """
     elapsed = float(elapsed)
     if not math.isfinite(elapsed):
-        raise ValueError('Comparison elapsed time must be finite')
+        raise ValueError(tr('Comparison elapsed time must be finite'))
     timeline = model.timeline(sequence_index)
     span = max(0, timeline.frame_count-1)
     if not span or timeline.duration <= 0:

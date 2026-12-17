@@ -13,6 +13,8 @@ import sys
 import threading
 from typing import Callable
 
+from .i18n import tr
+
 
 DEFAULT_PROCESS_MEMORY_LIMIT = 4 * 1024 ** 3
 _PROCESS_MEMORY = 0x100
@@ -139,7 +141,6 @@ def exception_text(error: BaseException) -> str:
     """Give allocation failure a useful message without claiming its cause."""
     if not isinstance(error, MemoryError):
         return str(error)
-    message = '内存不足，无法继续处理；请减少输入规模后重试。'
     if _installed_result is not None and _installed_result.enabled:
         limit = _installed_result.limit_bytes
         if limit >= 1024 ** 3 and limit % (1024 ** 2) == 0:
@@ -147,9 +148,9 @@ def exception_text(error: BaseException) -> str:
         elif limit >= 1024 ** 2 and limit % (1024 ** 2) == 0:
             label = f'{limit // 1024 ** 2} MiB'
         else:
-            label = f'{limit} 字节'
-        message += f'Loka 提交内存上限为 {label}。'
-    return message
+            label = tr('{0} 字节', limit)
+        return tr('内存不足，无法继续处理；请减少输入规模后重试。Loka 提交内存上限为 {0}。', label)
+    return tr('内存不足，无法继续处理；请减少输入规模后重试。')
 
 
 def run_with_process_memory_limit(main: Callable[[], int]) -> int:

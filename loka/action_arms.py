@@ -15,6 +15,7 @@ import tempfile
 import threading
 from types import MappingProxyType
 
+from .i18n import tr
 from .action_assets import resolve_model_material
 from .action_materials import MaterialResolver, _case_path, _game_roots
 from .action_pose import matrix, multiply, hierarchy_order
@@ -46,7 +47,7 @@ class ArmsAsset:
 
 def _check(cancelled):
     if cancelled and cancelled():
-        raise InterruptedError('手臂预览载入已取消。')
+        raise InterruptedError(tr('手臂预览载入已取消。'))
 
 
 def _stat(path):
@@ -112,7 +113,7 @@ def clear_arms_cache():
 
 def _context(game_path):
     if not game_path or not Path(game_path).is_dir():
-        raise ValueError('请先设置有效的求生之路 2 游戏目录，再选择官方手臂。')
+        raise ValueError(tr('请先设置有效的求生之路 2 游戏目录，再选择官方手臂。'))
     key = str(Path(game_path).resolve())
     context = _CONTEXTS.pop(key, None)
     if context is not None and (context.signature != _game_signature(game_path) or not context.resolver.unchanged()):
@@ -140,7 +141,7 @@ class _CustomResolver(MaterialResolver):
             if path is not None:
                 limit = 2 * 1024 * 1024 if key.endswith('.vmt') else 128 * 1024 * 1024
                 if path.stat().st_size > limit:
-                    raise ValueError('手臂材质资源超出预览大小限制: ' + key)
+                    raise ValueError(tr('手臂材质资源超出预览大小限制: {0}', key))
                 return path.read_bytes()
         return super()._read(key, warnings)
 
@@ -162,7 +163,7 @@ def load_arms(source, game_path='', *, cancelled=None):
     if preset is None:
         path = Path(source).resolve(strict=True)
         if path.suffix.lower() != '.mdl':
-            raise ValueError('自选手臂需要已编译的 .mdl 文件及配套 VVD/VTX。')
+            raise ValueError(tr('自选手臂需要已编译的 .mdl 文件及配套 VVD/VTX。'))
         model = PreviewModel.load(path)
         _check(cancelled)
         resolver = _CustomResolver(path, game_path)
@@ -183,9 +184,9 @@ def load_arms(source, game_path='', *, cancelled=None):
                 if raw is not None:
                     files[stem + extension] = raw
             if key not in files:
-                raise ValueError('原版游戏中未找到官方手臂: ' + key)
+                raise ValueError(tr('原版游戏中未找到官方手臂: {0}', key))
             if stem + '.vvd' not in files or stem + '.dx90.vtx' not in files:
-                raise ValueError('官方手臂缺少配套 VVD / DX90.VTX: ' + key)
+                raise ValueError(tr('官方手臂缺少配套 VVD / DX90.VTX: {0}', key))
             with tempfile.TemporaryDirectory(prefix='loka_arms_model_') as folder:
                 root = Path(folder)
                 for relative, raw in files.items():
@@ -225,17 +226,17 @@ class CompositePreviewModel:
         for i, bone in enumerate(weapon.data.theBones or []):
             key = bone.theName.casefold()
             if key in names and key:
-                raise ValueError('武器存在重名骨骼，无法可靠合并手臂: ' + bone.theName)
+                raise ValueError(tr('武器存在重名骨骼，无法可靠合并手臂: {0}', bone.theName))
             if key:
                 names[key] = i
         arm_names = [b.theName.casefold() for b in self.arms.data.theBones or []]
         nonempty = [name for name in arm_names if name]
         if len(nonempty) != len(set(nonempty)):
-            raise ValueError('手臂存在重名骨骼，无法可靠合并。')
+            raise ValueError(tr('手臂存在重名骨骼，无法可靠合并。'))
         self._matches = tuple(names.get(name) for name in arm_names)
         self._merge_warnings = []
         if not any(index is not None for index in self._matches):
-            self._merge_warnings.append('手臂与武器没有匹配骨骼；手臂当前使用原始绑定姿势。')
+            self._merge_warnings.append(tr('手臂与武器没有匹配骨骼；手臂当前使用原始绑定姿势。'))
 
     def __getattr__(self, name):
         return getattr(self.weapon, name)
@@ -256,7 +257,7 @@ class CompositePreviewModel:
 
     def _merge_pose(self, primary):
         if len(primary.bone_world_matrices) != self._bone_offset:
-            raise ValueError('武器骨骼世界矩阵不完整，无法合并手臂。')
+            raise ValueError(tr('武器骨骼世界矩阵不完整，无法合并手臂。'))
         bones = self.arms.data.theBones or []
         world=[None]*len(bones)
         for index in hierarchy_order(bones):
@@ -274,6 +275,6 @@ class CompositePreviewModel:
         arm_world=tuple(world)
         skin = tuple(multiply(value, inverse) for value, inverse in zip(arm_world, self.arms._inverse_bind))
         if not all(math.isfinite(value) for values in (*arm_world, *skin) for value in values):
-            raise ValueError('手臂骨骼姿态包含非有限数值。')
+            raise ValueError(tr('手臂骨骼姿态包含非有限数值。'))
         return PreviewPose(primary.bone_matrices + skin, primary.attachments,
                            primary.bone_world_matrices + arm_world)

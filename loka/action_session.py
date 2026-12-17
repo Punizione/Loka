@@ -5,26 +5,35 @@ import json
 import math
 from pathlib import Path
 
+from .i18n import tr
 from .weapon_catalog import target_profiles_for
-from .weapon_compile import _model_name, validate_compiled_model
+from .weapon_compile import SUFFIXES, _model_name, validate_compiled_model
 from .vpk import safe_archive_path
 from .fps_values import round_fps,scaled_fps
+
+
+_IGNORED_OS_FILES = frozenset({'thumbs.db', 'desktop.ini', '.ds_store'})
+
+
+def is_ignored_os_file(path):
+    return Path(path).name.lower() in _IGNORED_OS_FILES
 
 
 def with_timing_reference(action,profile_id,index):
     """Validate a user-selected timer for an extra slot without changing identity."""
     from .weapon_sequences import get_profile
-    from .action_rules import _timing,_timing_activity
+    from .action_rules import TIMING_REFERENCE, _timing, _timing_activity
     profile=get_profile(profile_id)
-    if type(index) is not int or not 0<=index<len(profile.slots):raise ValueError('无效的官方计时槽。')
+    if type(index) is not int or not 0<=index<len(profile.slots):raise ValueError(tr('无效的官方计时槽。'))
     slot=profile.slots[index]
     if slot.unused or _timing_activity(slot.activity,profile)!=_timing_activity(action.activity,profile):
-        raise ValueError('所选官方计时槽与目标 Activity 不匹配。')
+        raise ValueError(tr('所选官方计时槽与目标 Activity 不匹配。'))
     duration,count,fps,note=_timing(action.activity,profile,slot,False)
     if duration is None or action.official_index is not None:
-        raise ValueError('官方动作使用其固定实际计时；仅额外动作可以选择计时参考。')
+        raise ValueError(tr('官方动作使用其固定实际计时；仅额外动作可以选择计时参考。'))
     return replace(action,official_duration=duration,official_frame_count=count,official_fps=fps,
-                   timing_note=f'参考官方计时槽 {slot.name}[顺位：{index}]；'+note)
+                   timing_note=TIMING_REFERENCE.format(slot.name, index, note),
+                   timing_parts=(note,), timing_reference=(slot.name, index))
 
 
 def fingerprint(path):
@@ -37,11 +46,11 @@ def owned_path(path, root):
     path = Path(path).absolute()
     root = Path(root).absolute()
     if not path.is_relative_to(root) or path.resolve() != path:
-        raise ValueError('动作矫正路径越界或被重定向: ' + str(path))
+        raise ValueError(tr('动作矫正路径越界或被重定向: {0}', str(path)))
     for part in (path, *path.parents):
         if part == root.parent:break
         if part.is_symlink() or (hasattr(part, 'is_junction') and part.is_junction()):
-            raise ValueError('动作矫正不接受链接路径: ' + str(part))
+            raise ValueError(tr('动作矫正不接受链接路径: {0}', str(part)))
     return path
 
 
@@ -88,18 +97,18 @@ class CorrectionSession:
     def from_result(cls, result, options):
         if (options is None or not options.keep_temp or not result.success or not result.published
                 or not result.work_dir or not result.output_path):
-            raise ValueError('只有成功发布并开启保留临时文件的转模结果才能进行动作矫正。')
+            raise ValueError(tr('只有成功发布并开启保留临时文件的转模结果才能进行动作矫正。'))
         effective=result.conversion_options or options
         if (not effective.keep_temp or effective.input_path != options.input_path
                 or effective.target_id != options.target_id):
-            raise ValueError('本次转模的实际处理参数与会话请求不符。')
+            raise ValueError(tr('本次转模的实际处理参数与会话请求不符。'))
         session = cls(result, effective)
         work, output, source = session.work_dir, session.output_path, session.input_path
         if (not work.name.startswith('temp_') or work.parent != source.parent
                 or output.parent != source.parent or output == source or output.is_relative_to(work)
                 or output.suffix.lower() != '.vpk' or not work.is_dir()
                 or not output.is_file() or not source.is_file()):
-            raise ValueError('成品、来源或保留临时目录身份无效。')
+            raise ValueError(tr('成品、来源或保留临时目录身份无效。'))
         owned_path(work, work)
         owned_path(output, output.parent)
         owned_path(source, source.parent)
@@ -113,10 +122,10 @@ class CorrectionSession:
             if state.is_file():
                 owned_path(state,work)
                 saved = json.loads(state.read_text(encoding='utf-8'))
-                if saved.get('output_path') != str(output):raise ValueError('动作矫正记录与成品不符。')
+                if saved.get('output_path') != str(output):raise ValueError(tr('动作矫正记录与成品不符。'))
                 expected = saved['package_sha256']
             if not expected or fingerprint(output) != expected:
-                raise ValueError('成品 VPK 已被修改，请重新载入正确的转模结果。')
+                raise ValueError(tr('成品 VPK 已被修改，请重新载入正确的转模结果。'))
             if state.is_file():
                 accepted=owned_path(work/'compile_result.json',work)
                 report=json.loads(accepted.read_text(encoding='utf-8'))
@@ -137,14 +146,27 @@ class CorrectionSession:
 
     def _tracked_files(self):
         files = {self.output_path, self.input_path}
-        roots = [self.pack_dir]
-        roots.extend(m.qc_path.parent for m in self.models)
-        for root in set(roots):
+        owned_path(self.pack_dir, self.work_dir)
+        if not self.pack_dir.is_dir():
+            raise ValueError(tr('矫正资源目录已丢失: {0}', str(self.pack_dir)))
+        for key in self.result.compiled_model_files or ():
+            path = owned_path(self.pack_dir / key, self.pack_dir)
+            if path.is_file():
+                files.add(path)
+        for model in self.models:
+            if model.model_path.parent.is_dir():
+                owned_path(model.model_path.parent, self.pack_dir)
+                for suffix in SUFFIXES:
+                    path = model.model_path.with_name(model.model_path.stem + suffix)
+                    if path.is_file():
+                        files.add(owned_path(path, self.pack_dir))
+        for root in {m.qc_path.parent for m in self.models}:
             owned_path(root, self.work_dir)
-            if not root.is_dir():raise ValueError('矫正资源目录已丢失: ' + str(root))
+            if not root.is_dir():raise ValueError(tr('矫正资源目录已丢失: {0}', str(root)))
             for path in root.rglob('*'):
                 owned_path(path, self.work_dir)
-                if path.is_file():files.add(path)
+                if path.is_file() and not is_ignored_os_file(path):
+                    files.add(path)
         files.update(self._report_paths())
         state = self.work_dir / 'action_correction_state.json'
         if state.is_file():files.add(owned_path(state, self.work_dir))
@@ -156,11 +178,11 @@ class CorrectionSession:
 
     def check_unchanged(self):
         if self._tracked_files() != self._inventory:
-            raise ValueError('矫正资源清单已被修改，请重新载入。')
+            raise ValueError(tr('矫正资源清单已被修改，请重新载入。'))
         for path, digest in self.fingerprints.items():
             owned_path(path, self.work_dir if path.is_relative_to(self.work_dir) else path.parent)
             if not path.is_file() or fingerprint(path) != digest:
-                raise ValueError('矫正资源已被修改，请重新载入: ' + str(path))
+                raise ValueError(tr('矫正资源已被修改，请重新载入: {0}', str(path)))
 
     def _reload_models(self):
         from .action_rules import load_actions
@@ -170,10 +192,10 @@ class CorrectionSession:
             owned_path(path, self.work_dir)
             for item in json.loads(Path(path).read_text(encoding='utf-8'))['targets']:
                 profile = item['target_profile']
-                if profile in targets:raise ValueError('重复的动作目标配置: ' + profile)
+                if profile in targets:raise ValueError(tr('重复的动作目标配置: {0}', profile))
                 targets[profile] = item
         wanted = target_profiles_for(self.options.target_id)
-        if set(targets) != set(wanted):raise ValueError('动作配置与本次转模目标不符。')
+        if set(targets) != set(wanted):raise ValueError(tr('动作配置与本次转模目标不符。'))
         origins = (json.loads(Path(self.result.animation_semantics_file).read_text(encoding='utf-8'))
                    if self.result.animation_semantics_file else {})
         bindings = (json.loads(Path(self.result.material_report_file).read_text(encoding='utf-8'))['qc_bindings']
@@ -182,13 +204,13 @@ class CorrectionSession:
         for profile in wanted:
             candidates = [Path(p).absolute() for p in self.result.converted_qc_files
                           if Path(p).parent.name == profile]
-            if len(candidates) != 1:raise ValueError('无法唯一定位成品 V 模 QC: ' + profile)
+            if len(candidates) != 1:raise ValueError(tr('无法唯一定位成品 V 模 QC: {0}', profile))
             qc = owned_path(candidates[0], self.work_dir / 'v_dec/_converted')
             relative = safe_archive_path(_model_name(qc))
             model = owned_path(self.pack_dir / relative, self.pack_dir)
             if not any(Path(item['qc']).absolute() == qc and item['model'].lower() == relative.lower()
                        for item in self.result.compiled_models):
-                raise ValueError('成品模型没有匹配的编译验证记录。')
+                raise ValueError(tr('成品模型没有匹配的编译验证记录。'))
             rows = targets[profile]['sequences']
             indexes = {i:row['official_index'] for i,row in enumerate(rows)}
             data, _ = validate_compiled_model(model, qc, keep_ads=self.options.keep_ads,
@@ -196,14 +218,14 @@ class CorrectionSession:
             sequences = data.theSequenceDescs or []
             if len(rows) != len(sequences) or any(row['name'] != s.theName
                     for row,s in zip(rows,sequences)):
-                raise ValueError('成品动作身份与转换计划不符。')
+                raise ValueError(tr('成品动作身份与转换计划不符。'))
             actions = load_actions(qc, profile, indexes)
             swap_actions=load_actions(qc,profile,indexes,include_timers=True)
             timings={i:row['action_correction_timing_index'] for i,row in enumerate(rows)
                      if row.get('action_correction_timing_index') is not None}
             actions=tuple(with_timing_reference(a,profile,timings[a.index]) if a.index in timings else a for a in actions)
             swap_actions=tuple(with_timing_reference(a,profile,timings[a.index]) if a.index in timings else a for a in swap_actions)
-            if set(timings)-{a.index for a in swap_actions}:raise ValueError('计时参考绑定到无 Activity 的槽位。')
+            if set(timings)-{a.index for a in swap_actions}:raise ValueError(tr('计时参考绑定到无 Activity 的槽位。'))
             from .action_rules import _QcDocument
             from .action_removal import qc_slots
             models.append(CorrectionModel(profile, qc, model, actions,swap_actions,tuple(sorted(timings.items())),
@@ -212,11 +234,11 @@ class CorrectionSession:
 
     def baseline_action(self, model_index, sequence_index, *, all_slots=False):
         if (type(model_index) is not int or not 0 <= model_index < len(self.models)
-                or type(sequence_index) is not int):raise ValueError('无效的模型或动作顺位。')
+                or type(sequence_index) is not int):raise ValueError(tr('无效的模型或动作顺位。'))
         model=self.models[model_index]
         rows=(model.swap_actions or model.actions) if all_slots else model.actions
         found = next((a for a in rows if a.index == sequence_index), None)
-        if found is None:raise ValueError('所选顺位不是已确认的播放动作。')
+        if found is None:raise ValueError(tr('所选顺位不是已确认的播放动作。'))
         return found
 
     def source_index(self,model_index,sequence_index):
@@ -252,8 +274,8 @@ class CorrectionSession:
     def swap_sequences(self,model_index,first,second,*,preview=None,timing_slots=None):
         from .action_swaps import validate_swap_pair
         if (model_index,first) in self.removed_sequences or (model_index,second) in self.removed_sequences:
-            raise ValueError('已剔除的槽位不能参与调换，请先恢复该槽位。')
-        if first==second:raise ValueError('请选择两个不同的动作顺位。')
+            raise ValueError(tr('已剔除的槽位不能参与调换，请先恢复该槽位。'))
+        if first==second:raise ValueError(tr('请选择两个不同的动作顺位。'))
         a=self.action(model_index,first,all_slots=True)
         b=self.action(model_index,second,all_slots=True)
         validate_swap_pair(a,b,self.models[model_index].profile_id)
@@ -279,11 +301,11 @@ class CorrectionSession:
                 source=self.source_index(model_index,donor.index)
                 source_fps=self.baseline_action(model_index,source,all_slots=True).fps
                 timeline=preview.timeline(source,rate_scale=rates[destination.index]/source_fps)
-                if timeline.duration<=0:raise ValueError('静止动作没有可匹配官方时长的播放区间。')
+                if timeline.duration<=0:raise ValueError(tr('静止动作没有可匹配官方时长的播放区间。'))
                 rates[destination.index]=scaled_fps(rates[destination.index],timeline.duration,durations[destination.index])
         # Validate every result before changing any draft, including the UI range.
         if any(not 0<round_fps(rate)<=100000 for rate in rates.values()):
-            raise ValueError('调换后 FPS 超出可编辑范围。')
+            raise ValueError(tr('调换后 FPS 超出可编辑范围。'))
         sources={first:self.source_index(model_index,second),second:self.source_index(model_index,first)}
         for destination,source in sources.items():
             key=(model_index,destination)
@@ -311,8 +333,8 @@ class CorrectionSession:
     def replace_sequence(self,model_index,destination,donor,*,preview=None,timing_slots=None):
         from .action_swaps import validate_replace_map, validate_swap_pair
         if (model_index,destination) in self.removed_sequences or (model_index,donor) in self.removed_sequences:
-            raise ValueError('已剔除的槽位不能参与替换，请先恢复该槽位。')
-        if destination==donor:raise ValueError('请选择不同的目标与来源动作。')
+            raise ValueError(tr('已剔除的槽位不能参与替换，请先恢复该槽位。'))
+        if destination==donor:raise ValueError(tr('请选择不同的目标与来源动作。'))
         validate_replace_map({destination:donor})
         target=self.action(model_index,destination,all_slots=True)
         source=self.action(model_index,donor,all_slots=True)
@@ -329,9 +351,9 @@ class CorrectionSession:
             donor_source=self.source_index(model_index,donor)
             donor_fps=self.baseline_action(model_index,donor_source,all_slots=True).fps
             timeline=preview.timeline(donor_source,rate_scale=rate/donor_fps)
-            if timeline.duration<=0:raise ValueError('静止动作没有可匹配官方时长的播放区间。')
+            if timeline.duration<=0:raise ValueError(tr('静止动作没有可匹配官方时长的播放区间。'))
             rate=scaled_fps(rate,timeline.duration,duration)
-        if not 0<round_fps(rate)<=100000:raise ValueError('替换后 FPS 超出可编辑范围。')
+        if not 0<round_fps(rate)<=100000:raise ValueError(tr('替换后 FPS 超出可编辑范围。'))
         key=(model_index,destination)
         # A donor already reached through an earlier mapping may resolve to this
         # very slot; dropping the key keeps every stored pair a real replacement.
@@ -350,13 +372,13 @@ class CorrectionSession:
         return self._set_fps(model_index,sequence_index,fps)
 
     def _set_fps(self, model_index, sequence_index, fps, *,all_slots=False):
-        if (model_index,sequence_index) in self.removed_sequences:raise ValueError('已剔除的槽位不能修改 FPS。')
+        if (model_index,sequence_index) in self.removed_sequences:raise ValueError(tr('已剔除的槽位不能修改 FPS。'))
         action = self.action(model_index, sequence_index,all_slots=all_slots)
-        if isinstance(fps, bool):raise ValueError('FPS 必须是有限正数。')
+        if isinstance(fps, bool):raise ValueError(tr('FPS 必须是有限正数。'))
         try:rate = float(fps)
-        except (TypeError, ValueError, OverflowError) as error:raise ValueError('FPS 无效。') from error
+        except (TypeError, ValueError, OverflowError) as error:raise ValueError(tr('FPS 无效。')) from error
         if not math.isfinite(rate) or not 0 < rate <= 100000:
-            raise ValueError('FPS 必须在 0 到 100000 之间且大于 0。')
+            raise ValueError(tr('FPS 必须在 0 到 100000 之间且大于 0。'))
         rate=round_fps(fps)
         key = (model_index, sequence_index)
         if rate == round_fps(action.fps):self.updates.pop(key, None)

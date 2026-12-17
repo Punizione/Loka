@@ -2,6 +2,8 @@
 from dataclasses import replace
 import re
 
+from .i18n import tr
+
 
 def _role(source,profile,index):
     from .weapon_sequences import _classify
@@ -13,10 +15,12 @@ def _role(source,profile,index):
 
 def compose_reload_plan(plan,sources,source_id,target_id,count):
     from .weapon_catalog import SHOTGUN_IDS
-    from .weapon_sequences import get_profile,_timing,target_timing_slot
+    from .weapon_sequences import get_profile,_timing,target_timing_slot,_unofficial_blank_indices
     if source_id not in SHOTGUN_IDS or target_id in SHOTGUN_IDS:return plan
     profile=get_profile(source_id);target=get_profile(target_id)
-    classified=[_role(s,profile,i) for i,s in enumerate(sources)]
+    unofficial_blank=_unofficial_blank_indices(sources,profile)
+    classified=[('',False,True,None) if i in unofficial_blank else _role(s,profile,i)
+                for i,s in enumerate(sources)]
     by_name={s.name.lower():i for i,s in enumerate(sources)}
     excluded={n.lower() for n in plan.excluded_sequences}
     warnings=list(plan.warnings);used_parts=set();result=[]
@@ -37,14 +41,14 @@ def compose_reload_plan(plan,sources,source_id,target_id,count):
                                 and s.name.lower() not in excluded),None)
                     if found is not None:break
                 if found is not None:break
-            if found is None:raise ValueError('拼接换弹缺少 '+semantic.upper()+'：'+row.source.name)
+            if found is None:raise ValueError(tr('拼接换弹缺少 {0}：{1}', semantic.upper(), row.source.name))
             if classified[by_name[found.name.lower()]][1:]!=(layer,False,domain):
-                notice=f'拼接换弹 {row.source.name} 的 {semantic.upper()} 复用 {found.name}。'
+                notice=tr('拼接换弹 {0} 的 {1} 复用 {2}。', row.source.name, semantic.upper(), found.name)
                 if notice not in warnings:warnings.append(notice)
             parts.extend([found]*repetitions);used_parts.add(found.name.lower())
         rate=row.source.fps
         frames=sum(max(2 if s.frame_count>1 else 1,round((s.frame_count-1)*rate/s.fps)+1) for s in parts)
-        if frames>65535:raise ValueError('拼接换弹帧数过多，请减少 Loop 次数：'+row.source.name)
+        if frames>65535:raise ValueError(tr('拼接换弹帧数过多，请减少 Loop 次数：{0}', row.source.name))
         source=replace(row.source,frame_count=frames,fps=rate,loop=False,
                        animation_references=tuple(replace(a,frame_count=frames,fps=rate)
                                                   for a in row.source.animation_references))
@@ -55,7 +59,7 @@ def compose_reload_plan(plan,sources,source_id,target_id,count):
             slot=next((s for s in target.slots if s.semantic=='reload' and s.layer==layer and not s.unused),None)
         if slot is not None:slot=target_timing_slot(target,slot)
         if slot is not None:
-            notice=f'额外动作 {row.source.name} 没有目标官方时间基准，保留原 FPS。'
+            notice=tr('额外动作 {0} 没有目标官方时间基准，保留原 FPS。', row.source.name)
             warnings=[w for w in warnings if w!=notice]
         fps,_=_timing(source,slot) if slot is not None else (rate,None)
         result.append(replace(row,source=source,fps=float(fps),reload_parts=tuple(parts),
@@ -85,8 +89,12 @@ def compose_reload_plan(plan,sources,source_id,target_id,count):
                 while name.lower() in reserved:name+='x'
                 reserved.add(name.lower());local[key]=name;ordered.append(source)
                 for dependency in source.dependencies:
-                    child=originals.get(dependency.lower())
-                    if child is None:raise ValueError('拼接换弹缺少附加层：'+dependency)
+                    # QC already maps full blank sequences and strips excluded layers.
+                    # Cloning either into a reload would bypass that mapping.
+                    symbol=dependency.lower()
+                    if symbol in excluded or by_name.get(symbol) in unofficial_blank:continue
+                    child=originals.get(symbol)
+                    if child is None:raise ValueError(tr('拼接换弹缺少附加层：{0}', dependency))
                     pending.append(child)
             roots.append(local[part.name.lower()])
             cached[part.name.lower()]=roots[-1]
@@ -136,7 +144,7 @@ def materialize_reload(row,index,sources,profile,variants,resources):
     named=first_doc.animations.get(ref.value.lower())
     physical=_tokens(named.text)[2].value if named else ref.value
     source=(first_doc.path.parent/physical.replace('\\','/')).resolve()
-    if not source.is_relative_to(first_doc.path.parent):raise ValueError('拼接换弹动画路径越界')
+    if not source.is_relative_to(first_doc.path.parent):raise ValueError(tr('拼接换弹动画路径越界'))
     resource=f'loka_reload_{index}_timeline.smd'
     resources[resource]=_placeholder(source)
     name=f'loka_reload_{index}_timeline'

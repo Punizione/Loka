@@ -5,12 +5,14 @@ from fractions import Fraction
 from pathlib import Path
 import hashlib, os, random, re, secrets, shutil, time
 
+from .i18n import tr
 from . import weapon_audio as audio
 from .material_text import material_pairs
 from .soundcache import build_sound_cache, read_sound_cache
 from .vpk import safe_archive_path
 from .wav_normalize import analyze_wave
 from .weapon_audio_metadata import target_wave_metadata
+from .weapon_catalog import MELEE_IDS
 
 
 @dataclass
@@ -52,16 +54,16 @@ def _hash(path):
 def _real(path):
     for component in (path, *path.parents):
         if component.is_symlink() or (hasattr(component, 'is_junction') and component.is_junction()):
-            raise ValueError('L4N 不支持别名路径: ' + str(component))
+            raise ValueError(tr('L4N 不支持别名路径: {0}', component))
 
 
 def _inventory(root):
     _real(root)
     if root.name != 'pack' or not root.is_dir():
-        raise ValueError('L4N 只能读取独立 pack')
+        raise ValueError(tr('L4N 只能读取独立 pack'))
     files = {}
     def traversal_error(error):
-        raise OSError(error.errno, 'L4N 无法读取 pack 目录: ' + str(error), error.filename or str(root)) from error
+        raise OSError(error.errno, tr('L4N 无法读取 pack 目录: {0}', error), error.filename or str(root)) from error
     for directory, directories, filenames in os.walk(root, followlinks=False, onerror=traversal_error):
         for name in directories + filenames:
             _real(Path(directory)/name)
@@ -71,7 +73,7 @@ def _inventory(root):
                 continue
             key = safe_archive_path(path.relative_to(root).as_posix()).lower()
             if key in files or not path.resolve().is_relative_to(root):
-                raise ValueError('L4N pack 路径冲突或越界: ' + key)
+                raise ValueError(tr('L4N pack 路径冲突或越界: {0}', key))
             files[key] = path
     return files
 
@@ -89,9 +91,9 @@ def _identifier(root, files, identifier):
         return (root / prefix).exists() or any(k == prefix or k.startswith(prefix + '/') for k in files)
     if identifier is not None:
         if not isinstance(identifier, str) or not re.fullmatch('[a-z0-9]{8}', identifier):
-            raise ValueError('L4N 标识必须为 8 位小写字母数字')
+            raise ValueError(tr('L4N 标识必须为 8 位小写字母数字'))
         if collision(identifier):
-            raise FileExistsError('L4N 标识目录已存在: ' + identifier)
+            raise FileExistsError(tr('L4N 标识目录已存在: {0}', identifier))
         return identifier
     alphabet = '0123456789abcdefghijklmnopqrstuvwxyz'
     for _ in range(128):
@@ -103,7 +105,7 @@ def _identifier(root, files, identifier):
         value = ''.join(reversed(chars))
         if not collision(value):
             return value
-    raise FileExistsError('无法分配新的 L4N 标识')
+    raise FileExistsError(tr('无法分配新的 L4N 标识'))
 
 
 def _matching(sources,slots,allowed,cost,cancelled=None):
@@ -172,20 +174,21 @@ def _allocate_singletons(sources,slots,claimed,metadata,policy,cancelled=None):
 
 def plan_l4n_conversion(pack_dir, source_qcs, target_profiles, source_profile, *, identifier=None, rng=None,
                          audio_logic='frequency',target_metadata=None,ffmpeg_path='',cancelled=None):
-    if audio_logic not in ('frequency','balanced','complete'):raise ValueError('音频处理逻辑无效: '+str(audio_logic))
-    if target_metadata is None and audio_logic!='frequency':raise ValueError('音频分配策略需要官方 WAV metadata')
-    if cancelled and cancelled():raise InterruptedError('音频分配已取消')
+    if audio_logic not in ('frequency','balanced','complete'):raise ValueError(tr('音频处理逻辑无效: {0}', audio_logic))
+    if target_metadata is None and audio_logic!='frequency':raise ValueError(tr('音频分配策略需要官方 WAV metadata'))
+    if cancelled and cancelled():raise InterruptedError(tr('音频分配已取消'))
     root = Path(pack_dir).absolute()
     files = _inventory(root)
     reference = audio.sound_reference()
     targets = tuple(dict.fromkeys(target_profiles))
     if source_profile not in reference.profiles or not targets or any(t not in reference.profiles for t in targets):
-        raise ValueError('L4N 来源/目标声音配置无效')
-    private_wave=audio._source_private_wave(reference,source_profile,set(targets))
+        raise ValueError(tr('L4N 来源/目标声音配置无效'))
+    ownership=audio._WeaponAudioPaths(reference,source_profile,targets)
+    private_wave=ownership.private_wave
     rng = rng if rng is not None else random.SystemRandom()
     identifier = _identifier(root, files, identifier)
     waves = {k for k in files if k.startswith('sound/') and k.endswith('.wav')}
-    shared = {p.lower() for p in reference.shared_paths if not private_wave(p)}
+    shared = {p for p in ownership.shared if not private_wave(p)}
     calls = []
     retain, warnings, decisions = set(), [], []
     for qc in source_qcs:
@@ -213,7 +216,7 @@ def plan_l4n_conversion(pack_dir, source_qcs, target_profiles, source_profile, *
                         retain.add(dependency)
         except (ValueError, UnicodeError):
             retain.update(waves)
-            warnings.append('无法安全读取声音脚本，保留原 WAV 依赖: ' + key)
+            warnings.append(tr('无法安全读取声音脚本，保留原 WAV 依赖: {0}', key))
 
     overrides = {t: {} for t in targets}
     preserve = {t: set() for t in targets}
@@ -231,7 +234,7 @@ def plan_l4n_conversion(pack_dir, source_qcs, target_profiles, source_profile, *
             # A missing custom WAV still resolves to the target's stock sound.
             for t in targets:
                 counterpart=audio._counterpart(record,t,reference)
-                reason=audio._conversion_reason(record,counterpart,reference,private_wave)
+                reason=audio._conversion_reason(record,counterpart,ownership)
                 if reason:
                     preserve[t].add(name);retain.update(provided)
                 else:
@@ -302,17 +305,17 @@ def plan_l4n_conversion(pack_dir, source_qcs, target_profiles, source_profile, *
             continue
         for t in targets:
             target = audio._counterpart(record, t, reference)
-            if audio._conversion_reason(record, target, reference,private_wave):
+            if audio._conversion_reason(record, target, ownership):
                 continue
             for source, destination in audio._variant_pairs(record,target,waves,rng=rng,cache=variant_pairs):
                 source, destination = source.lower(), destination.lower()
                 if source not in waves:
                     continue
                 if destination in files and _hash(files[destination]) != _hash(files[source]):
-                    raise ValueError('目标原生音频已存在且内容不同: ' + destination)
+                    raise ValueError(tr('目标原生音频已存在且内容不同: {0}', destination))
                 owner = claimed.get(destination)
                 if destination in claimed and owner not in (None, source):
-                    raise ValueError('原生音频目标被不同来源占用: ' + destination)
+                    raise ValueError(tr('原生音频目标被不同来源占用: {0}', destination))
                 claimed[destination] = source
                 native_destinations.add(destination)
                 requests.append((source, destination)); remember(source)
@@ -381,8 +384,9 @@ def plan_l4n_conversion(pack_dir, source_qcs, target_profiles, source_profile, *
                 paths = tuple(dict.fromkeys(p.lower() for p in counterpart.paths if p.lower() not in shared))
                 # Only source-private melee counterparts may lose excess random
                 # variants. Firearm atomic groups keep their established rules.
-                if (paths and len(record.paths)>len(counterpart.paths) and all(private_wave(p) for p in group['paths'])
-                    and not audio._conversion_reason(record,counterpart,reference,private_wave)):
+                if (source_profile in MELEE_IDS and paths and len(record.paths)>len(counterpart.paths)
+                    and all(private_wave(p) for p in group['paths'])
+                    and not audio._conversion_reason(record,counterpart,ownership)):
                     # Keep original variant positions: a missing source variant
                     # leaves its matching target on the native game asset.
                     pairs=[(source.lower(),destination.lower()) for source,destination in zip(record.paths,counterpart.paths)
@@ -414,7 +418,7 @@ def plan_l4n_conversion(pack_dir, source_qcs, target_profiles, source_profile, *
             for group in group_list:
                 if group['protected'] or id(group) in choices or len(group['paths'])!=1:continue
                 source=group['paths'][0]
-                if cancelled and cancelled():raise InterruptedError('音频分配已取消')
+                if cancelled and cancelled():raise InterruptedError(tr('音频分配已取消'))
                 digest=_hash(files[source]);source_hashes.setdefault(files[source],digest)
                 try:analysis=analyze_wave(files[source],ffmpeg_path=ffmpeg_path,cancelled=cancelled)
                 except ValueError as error:raise ValueError(f'{files[source]}: {error}') from error
@@ -498,28 +502,29 @@ def plan_l4n_conversion(pack_dir, source_qcs, target_profiles, source_profile, *
 
 def _kv(value):
     if '\0' in value:
-        raise ValueError('KeyValues 字符串含 NUL')
+        raise ValueError(tr('KeyValues 字符串含 NUL'))
     return '"' + value.replace('\\','\\\\').replace('"','\\"').replace('\r','\\r').replace('\n','\\n').replace('\t','\\t') + '"'
 
 
 def build_l4n_pack(plan, pack_dir, *, title, cancelled=None):
+    warnings = list(plan.warnings)
     def check():
         if cancelled and cancelled():
-            raise InterruptedError('L4N 音频准备已取消')
+            raise InterruptedError(tr('L4N 音频准备已取消'))
     check()
     destination = Path(pack_dir).absolute()
     _real(destination)
     expected = plan.root.parent/'l4n'/'pack'
     if destination != expected or destination.is_relative_to(plan.root):
-        raise ValueError('L4N pack 必须为当前工作区独立 l4n/pack')
+        raise ValueError(tr('L4N pack 必须为当前工作区独立 l4n/pack'))
     for source, digest in plan.source_hashes.items():
         check(); _real(source)
         if not source.is_relative_to(plan.root) or _hash(source) != digest:
-            raise ValueError('规划后 L4N 源音频已修改: ' + str(source))
+            raise ValueError(tr('规划后 L4N 源音频已修改: {0}', source))
     if not plan.extra_sounds:
-        return L4NResult(None, plan.identifier, [], [], None, '', plan.statistics, plan.decisions, [], plan.warnings)
+        return L4NResult(None, plan.identifier, [], [], None, '', plan.statistics, plan.decisions, [], warnings)
     if destination.exists():
-        raise FileExistsError('L4N pack 已存在，不能复用: ' + str(destination))
+        raise FileExistsError(tr('L4N pack 已存在，不能复用: {0}', destination))
     owned_files, owned_dirs = {}, {}
     def mkdir(path):
         missing = []
@@ -535,13 +540,43 @@ def build_l4n_pack(plan, pack_dir, *, title, cancelled=None):
         stat = os.fstat(handle.fileno()); owned_files[path] = (stat.st_dev, stat.st_ino)
         return handle
     manifest = []
+    def write_repaired_wave(item, target):
+        source = item['source']
+        planned_analysis = plan.source_wave_analysis.get(item['source_path'])
+        if planned_analysis is not None and not planned_analysis.get('container_repair'):
+            return False
+        try:
+            analysis = analyze_wave(source, ffmpeg_path='', cancelled=cancelled)
+        except ValueError:
+            # Without a planned analysis, preserve the cache reader's original diagnostics.
+            if planned_analysis is None:
+                return False
+            raise
+        if planned_analysis is None and analysis.container_repair is None:
+            return False
+        if analysis.source_sha256 != item['sha256'] or analysis.container_repair is None:
+            raise ValueError(tr('L4N WAV 修复期间源音频已修改: {0}', source))
+        with opened(target) as output:
+            output.write(analysis.payload)
+        check()
+        output_sha256 = hashlib.sha256(analysis.payload).hexdigest()
+        if _hash(target) != output_sha256 or _hash(source) != item['sha256']:
+            raise ValueError(tr('L4N WAV 修复后校验失败: {0}', source))
+        manifest.append({'source_file': str(source), 'source_archive': item['source_path'], 'file': str(target),
+                         'archive_path': item['archive_path'], 'sha256': output_sha256, 'source_sha256': item['sha256'],
+                         'bytes': target.stat().st_size, 'container_repair': asdict(analysis.container_repair)})
+        warnings.append(tr('L4N 音频尾部元数据损坏，已保留原始 PCM、重封装容器并生成缓存: {0}', item['source_path']))
+        return True
+
     try:
         mkdir(destination)
         for item in plan.extra_sounds:
             check()
             source = item['source']; target = destination/safe_archive_path(item['archive_path'])
             if not target.is_relative_to(destination) or item['sha256'] != plan.source_hashes.get(source):
-                raise ValueError('L4N WAV 清单/规划 hash 无效')
+                raise ValueError(tr('L4N WAV 清单/规划 hash 无效'))
+            if write_repaired_wave(item, target):
+                continue
             class Reader:
                 def read(self, amount):
                     check(); return handle.read(amount)
@@ -549,7 +584,7 @@ def build_l4n_pack(plan, pack_dir, *, title, cancelled=None):
                 shutil.copyfileobj(Reader(), output, length=256*1024)
             check()
             if _hash(target) != item['sha256'] or _hash(source) != item['sha256']:
-                raise ValueError('L4N WAV 复制后校验失败: ' + str(source))
+                raise ValueError(tr('L4N WAV 复制后校验失败: {0}', source))
             manifest.append({'source_file': str(source), 'source_archive': item['source_path'], 'file': str(target),
                              'archive_path': item['archive_path'], 'sha256': item['sha256'], 'bytes': target.stat().st_size})
         script_path = 'l4n/scripts/sound/game_sounds_' + plan.identifier + '.txt'
@@ -565,27 +600,27 @@ def build_l4n_pack(plan, pack_dir, *, title, cancelled=None):
             with opened(target) as output:
                 output.write(payload)
             if target.read_bytes() != payload:
-                raise ValueError('L4N 脚本/元数据写入校验失败: ' + key)
+                raise ValueError(tr('L4N 脚本/元数据写入校验失败: {0}', key))
             manifest.append({'file':str(target), 'archive_path':key, 'sha256':_hash(target), 'bytes':len(payload)})
         if (destination/script_path).read_bytes()!=(destination/twin_path).read_bytes():raise ValueError('L4N twin scripts differ')
         cache = build_sound_cache(destination/'sound', cancelled=cancelled)
         cache_path = destination/'sound/sound.cache'
         if cache.path != str(cache_path) or not cache_path.is_file():
-            raise ValueError('L4N 必需 sound.cache 未生成')
+            raise ValueError(tr('L4N 必需 sound.cache 未生成'))
         stat = cache_path.stat(); owned_files[cache_path] = (stat.st_dev, stat.st_ino)
         decoded = read_sound_cache(cache_path.read_bytes())
         expected_sizes = {item['archive_path']: (destination/item['archive_path']).stat().st_size for item in plan.extra_sounds}
         if tuple(decoded) != tuple(cache.entries) or {e.path:e.file_size for e in decoded} != expected_sizes or _hash(cache_path) != cache.sha256:
-            raise ValueError('L4N cache WAV 路径/长度/hash 不符')
+            raise ValueError(tr('L4N cache WAV 路径/长度/hash 不符'))
         for source, digest in plan.source_hashes.items():
             check()
             if _hash(source) != digest:
-                raise ValueError('L4N 准备期间源音频已修改: ' + str(source))
+                raise ValueError(tr('L4N 准备期间源音频已修改: {0}', source))
         manifest.append({'file':str(cache_path), 'archive_path':'sound/sound.cache', 'sha256':cache.sha256, 'bytes':cache_path.stat().st_size})
         check()
         return L4NResult(str(destination), plan.identifier, [e['event_name'] for e in plan.extra_sounds],
                          [e['archive_path'] for e in plan.extra_sounds], str(cache_path), cache.sha256,
-                         plan.statistics, plan.decisions, manifest, plan.warnings)
+                         plan.statistics, plan.decisions, manifest, warnings)
     except BaseException as failure:
         errors = []
         for path, identity in reversed(list(owned_files.items())):
@@ -593,7 +628,7 @@ def build_l4n_pack(plan, pack_dir, *, title, cancelled=None):
                 if path.exists():
                     stat = path.stat()
                     if (stat.st_dev, stat.st_ino) != identity:
-                        raise ValueError('L4N 文件已被其他操作替换，保留: ' + str(path))
+                        raise ValueError(tr('L4N 文件已被其他操作替换，保留: {0}', path))
                     path.unlink()
             except BaseException as error:
                 errors.append(str(error))
@@ -603,10 +638,10 @@ def build_l4n_pack(plan, pack_dir, *, title, cancelled=None):
                     continue
                 stat = path.lstat()
                 if (stat.st_dev, stat.st_ino) != identity:
-                    raise ValueError('L4N 目录已被其他操作替换，保留: ' + str(path))
+                    raise ValueError(tr('L4N 目录已被其他操作替换，保留: {0}', path))
                 path.rmdir()
             except BaseException as error:
                 errors.append(str(error))
         if errors:
-            failure.add_note('L4N 回滚未完全成功: ' + '; '.join(errors))
+            failure.add_note(tr('L4N 回滚未完全成功: {0}', '; '.join(errors)))
         raise

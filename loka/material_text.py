@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 import re
 
+from .i18n import tr
 from .vpk import safe_archive_path
 
 # Texture-valued shader parameters, not scalar flags or proxy variables.
@@ -40,7 +41,7 @@ def material_tokens(data):
             end=data.find(b'\n',i);i=len(data) if end<0 else end+1;continue
         if data.startswith(b'/*',i):
             end=data.find(b'*/',i+2)
-            if end<0:raise ValueError('VMT 注释未闭合')
+            if end<0:raise ValueError(tr('VMT 注释未闭合'))
             i=end+2;continue
         start=i
         if data[i]==34:
@@ -49,7 +50,7 @@ def material_tokens(data):
                 if data[i]==34:break
                 if data[i]==92 and i+1<len(data) and data[i+1]==34:i+=2
                 else:i+=1
-            if i==len(data):raise ValueError('VMT 字符串未闭合')
+            if i==len(data):raise ValueError(tr('VMT 字符串未闭合'))
             tokens.append(MaterialToken(data[start+1:i].decode(codec),start,i+1,True));i+=1
         elif data[i] in b'{}':
             tokens.append(MaterialToken(chr(data[i]),i,i+1));i+=1
@@ -65,10 +66,10 @@ def material_pairs(data):
         while index<len(tokens):
             key=tokens[index]
             if not key.quoted and key.value=='}':
-                if not nested:raise ValueError('VMT 多余的右花括号')
+                if not nested:raise ValueError(tr('VMT 多余的右花括号'))
                 return index+1
             if not key.quoted and key.value.startswith('['):index+=1;continue
-            if index+1>=len(tokens):raise ValueError('VMT 键缺少值: '+key.value)
+            if index+1>=len(tokens):raise ValueError(tr('VMT 键缺少值: {0}', key.value))
             value=tokens[index+1]
             if not value.quoted and value.value=='{':
                 if key.value.lower()=='proxies':
@@ -79,12 +80,12 @@ def material_pairs(data):
                             if token.value=='{':depth+=1
                             elif token.value=='}':depth-=1
                         index+=1
-                    if depth:raise ValueError('VMT Proxies 花括号未闭合')
+                    if depth:raise ValueError(tr('VMT Proxies 花括号未闭合'))
                 else:index=block(index+2,context+(key.value.lower(),),True)
-            elif not value.quoted and value.value=='}':raise ValueError('VMT 键缺少值: '+key.value)
+            elif not value.quoted and value.value=='}':raise ValueError(tr('VMT 键缺少值: {0}', key.value))
             else:
                 pairs.append((key,value,context));index+=2
-        if nested:raise ValueError('VMT 花括号未闭合')
+        if nested:raise ValueError(tr('VMT 花括号未闭合'))
         return index
     block(0,(),False)
     return pairs,codec
@@ -99,24 +100,90 @@ def resource_key(value,extension):
     except ValueError:return None
 
 
-def patch_material(data,mapping):
-    pairs,codec=material_pairs(data);changes=[];decisions=[]
+def resolve_material_reference(key_value,value_text,context,mapping):
+    """Return the mapped resource type, archive key and whether its type was inferred."""
+    name=key_value.lower()
+    if 'proxies' in context:return None,None,False
+    kind='.vtf' if name in TEXTURES else '.vmt' if name in MATERIALS else None
+    if kind is not None:
+        old=resource_key(value_text,kind)
+        return (kind,old,False) if old in mapping else (None,None,False)
+    if (name.startswith('$') and name not in NON_TEXTURES
+            and not re.fullmatch(r'[-+]?\d+(?:\.\d+)?',value_text)):
+        kind='.vmt' if value_text.lower().endswith('.vmt') else '.vtf'
+        old=resource_key(value_text,kind)
+        if old in mapping:return kind,old,True
+    return None,None,False
+
+
+def patch_material_pairs(data,mapping,pairs,codec):
+    changes=[];decisions=[]
     for key,value,context in pairs:
-        name=key.value.lower()
-        if 'proxies' in context:continue
-        kind='.vtf' if name in TEXTURES else '.vmt' if name in MATERIALS else None
-        if kind is None:
-            candidate=resource_key(value.value,'.vtf')
-            if (name.startswith('$') and name not in NON_TEXTURES and candidate in mapping
-                    and not re.fullmatch(r'[-+]?\d+(?:\.\d+)?',value.value)):
-                raise ValueError('未知 VMT 参数引用了待移动纹理，无法安全改写: '+key.value)
-            continue
-        old=resource_key(value.value,kind)
-        if old not in mapping:continue
+        kind,old,inferred=resolve_material_reference(key.value,value.value,context,mapping)
+        if old is None:continue
         target=mapping[old].removeprefix('materials/')
         if not value.value.lower().endswith(kind):target=target[:-len(kind)]
         new=('"'+target+'"') if value.quoted or any(c.isspace() for c in target) else target
         changes.append((value.start,value.end,new.encode(codec)))
-        decisions.append({'key':key.value,'source':value.value,'target':target})
+        decision={'key':key.value,'source':value.value,'target':target}
+        if inferred:decision['inferred_parameter']=True
+        decisions.append(decision)
     for start,end,new in sorted(changes,reverse=True):data=data[:start]+new+data[end:]
     return data,decisions
+
+
+def patch_material(data,mapping):
+    return patch_material_pairs(data,mapping,*material_pairs(data))
+
+
+def _nodecal_insertion(data,node,newline,codec):
+    closing=node.closing.start
+    start=node.opening.end
+    prev_nl=max(data.rfind(b'\r',start,closing),data.rfind(b'\n',start,closing))
+    entry='"$nodecal" "1"'.encode(codec)
+    if prev_nl<0:
+        space=b'' if data[closing-1] in b' \t' else b' '
+        return closing,closing,space+entry+b' '
+
+    indent=b'\t'
+    if node.children:
+        first=node.children[0].key.start
+        line=max(data.rfind(b'\r',start,first),data.rfind(b'\n',start,first))
+        if line>=0:
+            indent=re.match(rb'[ \t]*',data[line+1:first]).group()
+    if not data[prev_nl+1:closing].strip(b' \t'):
+        return prev_nl+1,prev_nl+1,indent+entry+newline
+    return closing,closing,newline+indent+entry+newline
+
+
+def apply_nodecal(data: bytes) -> tuple[bytes, list[dict]]:
+    """Disable decals on root shaders while preserving all unrelated bytes."""
+    from .vmt_parser import parse_vmt
+
+    doc=parse_vmt(data)
+    ending=re.search(rb'\r\n?|\n',data)
+    newline=ending.group() if ending else b'\n'
+    changes=[];decisions=[]
+    for node in doc.nodes:
+        if not node.is_block or node.key.value.lower()=='patch':continue
+        found=False
+        for child in node.children:
+            if child.is_block or child.key.value.lower()!='$nodecal':continue
+            found=True
+            value=child.value
+            if value.value.strip()=='1':continue
+            changes.append((value.start,value.end,b'"1"' if value.quoted else b'1'))
+            decisions.append({'key':child.key.value,'action':'updated','source':value.value,'target':'1'})
+        if not found:
+            changes.append(_nodecal_insertion(data,node,newline,doc.codec))
+            decisions.append({'key':'$nodecal','action':'added','source':None,'target':'1'})
+    if not changes:return data,[]
+    # All offsets refer to the original document. Assemble once, from the end.
+    pieces=[];cursor=len(data)
+    for start,end,new in reversed(changes):
+        pieces.extend((data[end:cursor],new))
+        cursor=start
+    pieces.append(data[:cursor])
+    after=b''.join(reversed(pieces))
+    parse_vmt(after)
+    return after,decisions

@@ -1,10 +1,11 @@
-"""Optional symbol-only KeyValues normalization; never used by legacy parsing.
+"""Optional KeyValues normalization; never used by legacy parsing.
 
-Only structurally unique repairs are admitted. Values, keys, shader names and
-opaque path/comment bytes are not synthesized, removed or re-encoded.
+Only a standalone $mirroraboutviewportedges can receive a default value.
+Repairs preserve authored keys, shader names and opaque path/comment bytes.
 """
 import re
-from .material_text import encoding,resource_key,TEXTURES,MATERIALS,NON_TEXTURES
+from .i18n import tr
+from .material_text import encoding,resource_key,TEXTURES,patch_material_pairs
 from .vmt_parser import lex_vmt,VmtSyntaxError
 
 
@@ -37,7 +38,7 @@ def _apply_records(data,records):
     for record in records:
         offset=record['offset'];old=record['old'].encode('ascii');new=record['new'].encode('ascii')
         if offset<0 or offset>len(data) or data[offset:offset+len(old)]!=old:
-            raise ValueError('VMT 修复坐标不一致')
+            raise ValueError(tr('VMT 修复坐标不一致'))
         data=data[:offset]+new+data[offset+len(old):]
     return data
 
@@ -265,7 +266,7 @@ def _texture_open_quote_repair(data,available_resources):
 def _validate(data,repair,*,quote_candidates=True,available_resources=frozenset()):
     lexed=lex_vmt(data);values=lexed.tokens;eof_comment=lexed.eof_comment
     def change(offset,old,new,kind,context,*,witness_resource=None):
-        if not repair:raise _failure(data,'VMT 缺失/不匹配的语法符号: '+context,offset)
+        if not repair:raise _failure(data,tr('VMT 缺失/不匹配的语法符号: {0}', context),offset)
         correction=_Repair(offset,old,new,kind,context)
         if witness_resource is not None:correction.record['witness_resource']=witness_resource
         raise correction
@@ -283,9 +284,9 @@ def _validate(data,repair,*,quote_candidates=True,available_resources=frozenset(
                     and not any(c in candidate.decode(encoding(data)) for c in '{}"')
                     and closing_suffix(token.start+1+line_length)):
                 change(token.start+1+line_length,'','"','close_quote',context)
-            raise _failure(data,'VMT 字符串无法唯一恢复: '+context,token.start)
+            raise _failure(data,tr('VMT 字符串无法唯一恢复: {0}', context),token.start)
         if (not token.value and not (role=='value' and token.quoted)) or (not token.quoted and token.value in ('{','}')):
-            raise _failure(data,'VMT 键/值缺失: '+context,token.start)
+            raise _failure(data,tr('VMT 键/值缺失: {0}', context),token.start)
         return token
 
     def vector(key,token):
@@ -297,7 +298,7 @@ def _validate(data,repair,*,quote_candidates=True,available_resources=frozenset(
             if right==pairs[left]:return
             inner=stripped[1:-1] if right in ']}' else stripped[1:]
             if not _THREE.fullmatch(inner.decode('ascii',errors='replace')):
-                raise _failure(data,'VMT 数值向量不完整/有歧义: '+key.value,token.start)
+                raise _failure(data,tr('VMT 数值向量不完整/有歧义: {0}', key.value),token.start)
             if right in ']}':change(token.start+1+start+len(stripped)-1,right,pairs[left],'vector_close',key.value)
             change(token.start+1+start+len(stripped),'',pairs[left],'vector_close',key.value)
         elif right in ']}' and _THREE.fullmatch(stripped[:-1].decode('ascii',errors='replace')):
@@ -308,7 +309,7 @@ def _validate(data,repair,*,quote_candidates=True,available_resources=frozenset(
         if token.condition:
             if token.closed:return index+1
             expression=token.value[1:].strip().upper()
-            if expression.lstrip('!') not in _PLATFORMS:raise _failure(data,'VMT 条件括号无法唯一恢复: '+token.value,token.start)
+            if expression.lstrip('!') not in _PLATFORMS:raise _failure(data,tr('VMT 条件括号无法唯一恢复: {0}', token.value),token.start)
             change(token.end,'',']','condition_close',token.value)
         if not token.quoted and token.value.endswith(']') and token.value[:-1].upper().lstrip('!') in _PLATFORMS:
             change(token.start,'','[','condition_open',token.value)
@@ -388,7 +389,7 @@ def _validate(data,repair,*,quote_candidates=True,available_resources=frozenset(
                 end=min(endings) if endings else len(data)
                 explanation=data[token.start+2:end].decode(encoding(data)).strip()
                 suffix=_lex(data[token.start:end]);following=_lex(data[end:])
-                cjk=lambda c:'\u3400'<=c<='\u9fff'
+                cjk=lambda c:0x3400<=ord(c)<=0x9fff
                 punctuation='，。；：！？、（）'
                 explanatory=(bool(explanation) and cjk(explanation[0]) and any(cjk(c) for c in explanation) and any(c in punctuation for c in explanation)
                              and all(cjk(c) or c in punctuation or c in '0123456789 +-%,;:!?()' for c in explanation))
@@ -416,6 +417,24 @@ def _validate(data,repair,*,quote_candidates=True,available_resources=frozenset(
                     if value.value.startswith('$') or value.value.lower() in ('proxies','include','insert','replace','}'):
                         change(values[value_index-1].end,'','{','open_block',key.value)
                 return
+            # Symbol-only probes disable candidates, so this proof cannot
+            # recurse into another default or displace a valid interpretation.
+            if (repair and quote_candidates and key.value.lower()=='$mirroraboutviewportedges'
+                    and 'proxies' not in (part.lower() for part in context)
+                    and not (len(context)==1 and context[0].lower()=='patch')
+                    and (value.kind=='close' or value.value.startswith('$'))):
+                line_start=max(data.rfind(b'\r',0,key.start),data.rfind(b'\n',0,key.start))+1
+                endings=[p for p in (data.find(b'\r',key.end),data.find(b'\n',key.end)) if p>=0]
+                line_end=min(endings,default=len(data))
+                if value.start>line_end and not any(
+                        t is not key and not t.condition and t.end>line_start and t.start<line_end
+                        for t in values):
+                    insertion=' "1"' if key.quoted else ' 1'
+                    at=key.end
+                    candidate=data[:at]+insertion.encode('ascii')+data[at:]
+                    blocks={'remove_extra_close_block','close_block','close_block_after_comment'}
+                    if _composed_symbols(candidate,blocks,available_resources) is not None:
+                        change(at,'',insertion,'default_flag_value','/'.join((*context,key.value)))
             if repair and quote_candidates and value.quoted and value.closed and not value.value:
                 # Decode from an established token boundary: encoded trail
                 # bytes are not ASCII separators. Repairs still use raw spans.
@@ -438,7 +457,7 @@ def _validate(data,repair,*,quote_candidates=True,available_resources=frozenset(
                 condition(value_index)
                 if value.value=='}' or (value_index+1<len(values) and values[value_index+1].value=='{'):
                     change(values[value_index-1].end,'','{','open_block','/'.join((*context,key.value)))
-                raise _failure(data,'VMT 已知块缺少唯一可恢复的内容: '+key.value,value.start)
+                raise _failure(data,tr('VMT 已知块缺少唯一可恢复的内容: {0}', key.value),value.start)
 
             if value.closed and value.kind=='atom':vector(key,value)
 
@@ -448,7 +467,7 @@ def _validate(data,repair,*,quote_candidates=True,available_resources=frozenset(
 
 def _normalize_symbols(data:bytes,*,available_resources=())->tuple[bytes,list[dict]]:
     """Return validated bytes and replayable ASCII repair records, or fail."""
-    if not isinstance(data,bytes):raise TypeError('VMT 输入必须为 bytes')
+    if not isinstance(data,bytes):raise TypeError(tr('VMT 输入必须为 bytes'))
     available_resources=frozenset(str(path).replace('\\','/').lower() for path in available_resources)
     repairs=[];after=data
     # Legal input wins. Once recovery starts, finish its deterministic repair
@@ -481,7 +500,7 @@ def _normalize_symbols(data:bytes,*,available_resources=())->tuple[bytes,list[di
         else:
             _validate(after,False,available_resources=available_resources)
             return after,repairs
-    raise ValueError('VMT 修复次数超过安全范围')
+    raise ValueError(tr('VMT 修复次数超过安全范围'))
 
 
 def _quote_line_scan(data):
@@ -511,98 +530,222 @@ def _single_line_document(data):
     lexed,lines=_quote_line_scan(data)
     for line in lines:
         if line['quote_count']%2:
-            raise _failure(data,f"VMT 有效双引号数量为奇数（{line['quote_count']} 个），键名和值不能跨行",
+            raise _failure(data,tr('VMT 有效双引号数量为奇数（{0} 个），键名和值不能跨行', line['quote_count']),
                            line['unmatched_offset'])
     return lexed
 
 
-def _line_quote_recovery(data,available_resources):
-    """Search token boundaries, accepting only one complete repair result.
+def _quote_line_repair(data,tokens,end,*,codec,available_resources=frozenset()):
+    """Choose one edit from the contiguous tokens ending at the unmatched quote."""
+    if not tokens or not tokens[-1].quoted or tokens[-1].closed:return None
+    tail=tokens[-1]
+    raw=data[tail.start+1:end]
+    rest=raw.lstrip(b' \t')
+    trailing_only=(not rest or rest.startswith((b'//',b'/*',b'}')) or
+                   re.match(rb'\[[ \t]*!?\$\w+[ \t]*\][ \t}]*(?:$|//|/\*)',rest))
+    context='single_line_key_value'
 
-    Each broken physical line gets an inserted delimiter. Grammar and the
-    existing symbol repairs prove the whole result; no shader/key/path allowlist
-    or resource witness is required. Search exhaustion never selects a guess.
-    """
-    pending=[(data,[],frozenset())];seen={data};results={};states=0;error_offset=None
-    while pending:
-        after,records,changed_lines=pending.pop()
-        lexed,lines=_quote_line_scan(after)
-        broken=next((line for line in lines if line['quote_count']%2),None)
-        if broken is None:
-            try:
-                final,tail=_normalize_symbols(after,available_resources=available_resources)
-                document=_single_line_document(final).parse()
-                # Quote drift can manufacture keys with surrounding spaces.
-                # Reject those on repaired lines, preserving authored keys on
-                # unrelated lines and the legal-input fast path.
-                todo=list(document.nodes)
-                while todo:
-                    node=todo.pop()
-                    line=1+len(re.findall(rb'\r\n|\r|\n',final[:node.key.start]))
-                    if line in changed_lines and node.key.value!=node.key.value.strip():
-                        raise ValueError('VMT 引号修复产生带首尾空白的键')
-                    if node.is_block:todo.extend(node.children)
-            except ValueError:continue
-            results.setdefault(final,records+tail)
-            if len(results)>1:raise _failure(data,'VMT 缺失引号存在多个有效修复结果',error_offset or 0)
-            continue
-        if error_offset is None:error_offset=broken['unmatched_offset']
-        start=broken['start'];end=broken['end']
-        text=after[start:end].decode(lexed.codec);positions=set();offset=start
-        delimiters='{}[]"'
-        for index,char in enumerate(text):
-            following=offset+len(char.encode(lexed.codec))
-            if not char.isspace():
-                if index==0 or text[index-1].isspace() or text[index-1] in delimiters:positions.add(offset)
-                if index+1==len(text) or text[index+1].isspace() or text[index+1] in delimiters:positions.add(following)
-            offset=following
-        for position in sorted(positions):
-            states+=1
-            if states>4096:raise _failure(data,'VMT 引号恢复候选超过安全范围',error_offset)
-            candidate=after[:position]+b'"'+after[position:]
-            if candidate in seen:continue
-            seen.add(candidate)
-            try:
-                updated,updated_lines=_quote_line_scan(candidate)
-                # An inserted quote must delimit actual content, not invent an
-                # empty/whitespace value or become an escaped payload quote.
-                touched=next((t for t in updated.tokens if t.quoted and t.closed
-                    and position in (t.start,t.end-1)),None)
-                if touched is None or not touched.value.strip() or touched.value!=touched.value.strip():continue
-                if updated_lines[broken['line']-1]['quote_count']%2:continue
-                # Existing comments keep their exact spans/content. New quote
-                # placements may not turn an authored comment into a value.
-                comments={(t.start,t.end,t.kind,t.value) for t in updated.comments}
-                if any((t.start+(t.start>=position),t.end+(t.end>position),t.kind,t.value) not in comments
-                       for t in lexed.comments):continue
-                prefix_end=end+1
-                # A quote may reveal an authored block comment spanning later
-                # lines. Never reject it because our artificial prefix cuts
-                # that otherwise complete comment in half.
-                for comment in updated.comments:
-                    if comment.kind=='block_comment' and comment.start<prefix_end<comment.end:
-                        prefix_end=comment.end
-                prefix=candidate[:prefix_end]
-                try:lex_vmt(prefix,single_line_strings=True).parse()
-                except VmtSyntaxError as error:
-                    incomplete=(error.offset==len(prefix) and error.code in ('missing_close','missing_value','no_roots'))
-                    if not incomplete:
-                        # Existing deterministic block/symbol recovery can be
-                        # needed before this line (e.g. a missing root brace).
-                        normalized,_=_normalize_symbols(prefix,available_resources=available_resources)
-                        _single_line_document(normalized)
-            except ValueError:continue
-            kind='open_quote' if touched.start==position else 'close_quote'
-            record=_Repair(position,'','"',kind,'single_line_key_value').record
-            pending.append((candidate,records+[record],changed_lines|{broken['line']}))
-    if not results:raise _failure(data,'VMT 缺失引号无法恢复为完整的单行键值',error_offset or 0)
-    final,records=next(iter(results.items()))
-    return final,records
+    if not trailing_only:
+        if raw!=rest:return None
+        if b'//' in raw or b'/*' in raw:
+            if not available_resources:return None
+            index=len(tokens)-2
+            while index>=0 and tokens[index].condition:index-=1
+            if index<0:return None
+            key=tokens[index]
+            if key.kind!='atom' or key.value.lower() not in TEXTURES:return None
+            comment_pos=min(p for p in (raw.find(b'//'),raw.find(b'/*')) if p>=0)
+            before_comment=raw[:comment_pos]
+            payload=before_comment.rstrip(b' \t')
+            if (not payload or before_comment==payload or b'{' in payload or b'}' in payload
+                    or payload!=payload.strip(b' \t')):
+                return None
+            witness=resource_key(payload.decode(codec),'.vtf')
+            if witness not in available_resources:return None
+            correction=_Repair(tail.start+1+len(payload),'','"','close_quote',context)
+            correction.record['witness_resource']=witness
+            return correction
+        # Walk backwards once, leaving whitespace-separated block closes outside.
+        stop=len(raw)
+        while stop and raw[stop-1] in b' \t':stop-=1
+        while stop>=2 and raw[stop-1:stop]==b'}' and raw[stop-2] in b' \t':
+            stop-=1
+            while stop and raw[stop-1] in b' \t':stop-=1
+        payload=raw[:stop]
+        if not payload or b'{' in payload or b'}' in payload or payload!=payload.strip(b' \t'):
+            return None
+        return _Repair(tail.start+1+stop,'','"','close_quote',context)
+
+    if len(tokens)<2:return None
+    prev=tokens[-2]
+    if prev.end!=tail.start:return None
+    if prev.quoted:
+        # The caller verifies the value's role against the parsed key/value pairs.
+        if len(tokens)>=3 and prev.closed and prev.value:
+            return _Repair(tail.start,'"','','duplicate_value_quote',context)
+        return None
+    if prev.kind!='atom':return None
+    left=tokens[-3] if len(tokens)>=3 else None
+    if left and left.quoted and left.closed and left.end==prev.start:
+        # A quoted whitespace bridge in $key" "value" belongs outside both tokens.
+        if left.value and not left.value.strip() and len(tokens)>=4:
+            key=tokens[-4]
+            if not key.quoted and key.kind=='atom' and key.end==left.start:
+                return _Repair(key.start,'','"','open_quote',context)
+        # In "$key "value" the key absorbed its separator.
+        if left.value.strip() and left.value!=left.value.rstrip():
+            key_bytes=data[left.start+1:left.end-1].rstrip(b' \t')
+            return _Repair(left.start+1+len(key_bytes),'','"','close_quote',context)
+        if not left.value:
+            # Test decoded separators: a GB18030 trail byte can also be 0x5c.
+            path=prev.value
+            if path.startswith(('$','#','[')) or ('/' not in path and '\\' not in path):
+                return None
+            return _Repair(left.end-1,'"','','duplicate_value_quote',context)
+    return _Repair(prev.start,'','"','open_quote',context)
+
+
+def _checked_quote_suffix(data,line,tokens,record):
+    """Rescan only the changed suffix, preserving authored strings in the prefix."""
+    at=record['offset']
+    begin=next((t.start for t in tokens if t.end>at),tokens[-1].start)
+    end=line['end']
+    candidate=data[begin:at]+record['new'].encode('ascii')+data[at+len(record['old']):end]
+    try:
+        updated,lines=_quote_line_scan(candidate)
+    except VmtSyntaxError as error:
+        if error.code!='unclosed_comment':raise
+        # The restored delimiter can expose a block comment spanning later lines.
+        closing=data.find(b'*/',end)
+        if closing<0:raise _failure(data,tr('VMT 注释未闭合'),line['unmatched_offset']) from None
+        candidate+=data[end:closing+2]
+        end=closing+2
+        updated,lines=_quote_line_scan(candidate)
+    if lines[0]['quote_count']%2 or any(
+            t.quoted and (not t.closed or not t.value.strip() or t.value!=t.value.strip())
+            for t in updated.tokens):
+        raise _failure(data,tr('VMT 缺失引号无法恢复为完整的单行键值'),line['unmatched_offset'])
+    return begin,end,candidate
+
+
+def _check_quote_comments(lexed,updated,records):
+    """Translate original comment spans through the ordered one-byte edits."""
+    spans={(t.start,t.end,t.kind,t.value) for t in updated.comments}
+    index=shift=0
+    for comment in lexed.comments:
+        while index<len(records) and records[index]['offset']<=comment.start+shift:
+            record=records[index]
+            shift+=len(record['new'])-len(record['old'])
+            index+=1
+        if (comment.start+shift,comment.end+shift,comment.kind,comment.value) not in spans:
+            raise _failure(lexed.source,tr('VMT 引号修复改变了原始注释'),comment.start)
+
+
+def _check_quote_witnesses(document,records,tail_records):
+    # Line edits are in source order. Later repairs can shift their offsets
+    # and introduce further witnessed edits, e.g. inside a joined path.
+    witnessed=[(r['offset'],r['witness_resource']) for r in records if 'witness_resource' in r]
+    for edit in tail_records:
+        delta=len(edit['new'])-len(edit['old'])
+        if delta and witnessed:
+            witnessed=[(at+delta if at>=edit['offset'] else at,path) for at,path in witnessed]
+        if 'witness_resource' in edit:
+            witnessed.append((edit['offset'],edit['witness_resource']))
+    if not witnessed:return
+    witnessed.sort(reverse=True)
+    for key,value,context in document.pairs():
+        if not witnessed:break
+        if value.end<=witnessed[-1][0]:continue
+        at,path=witnessed.pop()
+        if (at<value.start or 'proxies' in context or key.value.lower() not in TEXTURES
+                or resource_key(value.value,'.vtf')!=path):
+            raise _failure(document.source,tr('VMT 修复位置不属于已确认的纹理参数'),at)
+    if witnessed:
+        raise _failure(document.source,tr('VMT 修复位置未匹配纹理值'),witnessed[-1][0])
+
+
+def _line_quote_recovery(data,available_resources):
+    """Repair odd lines in source order, translating offsets only for replay."""
+    lexed,lines=_quote_line_scan(data)
+    tokens=lexed.tokens
+    records=[];changed_lines=set();output=bytearray()
+    duplicate_tails={}
+    cursor=source_end=0
+    for line in lines:
+        if not line['quote_count']%2:continue
+        # A preceding quote repair may have exposed a multiline block comment.
+        if line['unmatched_offset']<source_end:continue
+        start=max(line['start'],source_end);end=line['end']
+        while cursor<len(tokens) and tokens[cursor].start<start:cursor+=1
+        first=cursor
+        while cursor<len(tokens) and tokens[cursor].start<end:cursor+=1
+        line_tokens=tokens[first:cursor]
+        repair=_quote_line_repair(data,line_tokens,end,codec=lexed.codec,available_resources=available_resources)
+        if repair is None:
+            raise _failure(data,tr('VMT 缺失引号无法恢复为完整的单行键值'),line['unmatched_offset'])
+
+        record=repair.record
+        at=record['offset']
+        begin,end,candidate=_checked_quote_suffix(data,line,line_tokens,record)
+        shift=len(output)-source_end
+        if record['old'] and at==line['unmatched_offset']:
+            duplicate_tails[at+shift]=start+shift
+        output.extend(data[source_end:begin])
+        output.extend(candidate)
+        source_end=end
+        records.append(dict(record,offset=at+shift))
+        changed_lines.add(line['line'])
+
+    output.extend(data[source_end:])
+    after=bytes(output)
+    updated=_single_line_document(after)
+    _check_quote_comments(lexed,updated,records)
+
+    try:
+        final,tail_records=_normalize_symbols(after,available_resources=available_resources)
+    except ValueError as error:
+        # Report the original unmatched quote, not a shifted key/value error
+        # from interpreting an authored multiline string as separate tokens.
+        offset=next(line['unmatched_offset'] for line in lines if line['quote_count']%2)
+        raise _failure(data,tr('VMT 缺失引号无法恢复为完整的单行键值'),offset) from error
+    if any(r['kind']=='remove_premature_shader_close' for r in tail_records):
+        raise _failure(data,tr('VMT 引号修复不能与移除提前闭合的着色器块组合'),records[0]['offset'])
+    document=_single_line_document(final).parse()
+    if duplicate_tails:
+        # A missing flag value prevents parsing the quote-only result. Check
+        # the same-line pairs in final byte coordinates only in that case.
+        if any(r['kind']=='default_flag_value' for r in tail_records):
+            for edit in tail_records:
+                at=edit['offset'];delta=len(edit['new'])-len(edit['old'])
+                duplicate_tails={(end+delta if end>at else end):(start+delta if start>at else start)
+                                 for end,start in duplicate_tails.items()}
+            checked=document
+        else:
+            checked=updated.parse()
+        for key,value,_ in checked.pairs():
+            if value.end in duplicate_tails and key.start>=duplicate_tails[value.end]:
+                del duplicate_tails[value.end]
+        if duplicate_tails:
+            raise _failure(checked.source,tr('VMT 重复尾引号前缺少同行键值'),next(iter(duplicate_tails)))
+    _check_quote_witnesses(document,records,tail_records)
+    # Walk keys and line endings in byte order without rescanning file prefixes.
+    endings=iter(re.finditer(rb'\r\n|\r|\n',final))
+    ending=next(endings,None);number=1
+    todo=list(reversed(document.nodes))
+    while todo:
+        node=todo.pop()
+        while ending and ending.end()<=node.key.start:
+            number+=1
+            ending=next(endings,None)
+        if number in changed_lines and node.key.value!=node.key.value.strip():
+            raise _failure(final,tr('VMT 引号修复产生带首尾空白的键'),node.key.start)
+        if node.is_block:todo.extend(reversed(node.children))
+    return final,records+tail_records
 
 
 def normalize_vmt(data:bytes,*,available_resources=())->tuple[bytes,list[dict]]:
     """Normalize symbol damage under the single-line key/value contract."""
-    if not isinstance(data,bytes):raise TypeError('VMT 输入必须为 bytes')
+    if not isinstance(data,bytes):raise TypeError(tr('VMT 输入必须为 bytes'))
     available_resources=frozenset(str(path).replace('\\','/').lower() for path in available_resources)
     _,lines=_quote_line_scan(data)
     odd_lines=[line for line in lines if line['quote_count']%2]
@@ -624,24 +767,6 @@ def normalized_material_pairs(data):
 
 def patch_normalized_material(data,mapping):
     """Use existing typed-reference rules on the opt-in byte-correct tokens."""
-    pairs,codec=normalized_material_pairs(data);changes=[];decisions=[]
-    for key,value,context in pairs:
-        name=key.value.lower()
-        if 'proxies' in context:continue
-        kind='.vtf' if name in TEXTURES else '.vmt' if name in MATERIALS else None
-        if kind is None:
-            candidate=resource_key(value.value,'.vtf')
-            if (name.startswith('$') and name not in NON_TEXTURES and candidate in mapping
-                    and not re.fullmatch(r'[-+]?\d+(?:\.\d+)?',value.value)):
-                raise ValueError('未知 VMT 参数引用了待移动纹理，无法安全改写: '+key.value)
-            continue
-        old=resource_key(value.value,kind)
-        if old not in mapping:continue
-        target=mapping[old].removeprefix('materials/')
-        if not value.value.lower().endswith(kind):target=target[:-len(kind)]
-        new=('"'+target+'"') if value.quoted or any(c.isspace() for c in target) else target
-        changes.append((value.start,value.end,new.encode(codec)))
-        decisions.append({'key':key.value,'source':value.value,'target':target})
-    for start,end,new in sorted(changes,reverse=True):data=data[:start]+new+data[end:]
+    data,decisions=patch_material_pairs(data,mapping,*normalized_material_pairs(data))
     _validate(data,False)
     return data,decisions

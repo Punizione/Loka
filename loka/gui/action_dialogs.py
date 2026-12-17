@@ -3,11 +3,11 @@ from PySide6.QtWidgets import QAbstractItemView, QHeaderView, QTableWidgetItem
 from qfluentwidgets import BodyLabel, MessageBoxBase, PushButton, SubtitleLabel, TableWidget
 
 from ..fps_values import fps_text,round_fps
-from ..i18n import tr
+from ..i18n import tr, tr_noop
 
 
 class ActionFormDialog(MessageBoxBase):
-    def __init__(self,title,parent,*,confirm_text='确认',width=480):
+    def __init__(self,title,parent,*,confirm_text=tr_noop('确认'),width=480):
         super().__init__(parent=parent.window() if parent is not None else None)
         self.titleLabel=SubtitleLabel(tr(title),self.widget)
         self.viewLayout.addWidget(self.titleLabel)

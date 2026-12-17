@@ -11,9 +11,13 @@ import math
 from pathlib import Path
 import re
 
+from .i18n import tr, tr_noop
 from .weapon_catalog import MELEE_IDS, SHOTGUN_IDS
 from .weapon_sequences import get_profile
 from .fps_values import round_fps, fps_text, scaled_fps
+
+
+TIMING_REFERENCE = tr_noop('参考官方计时槽 {0}[顺位：{1}]；{2}')
 
 
 @dataclass(frozen=True)
@@ -32,10 +36,22 @@ class ActionInfo:
     official_fps: float | None
     timing_note: str
     role: str
+    # Keep the original Chinese string for callers that inspect timing_note.
+    # Composite notes also retain their keys so the UI never has to parse it.
+    timing_parts: tuple[str, ...] = ()
+    timing_reference: tuple[str, int] | None = None
 
     @property
     def label(self):
-        return f'{self.display_name}[顺位：{self.index}](' + ('官方动作' if self.official_index is not None else '额外动作') + ')'
+        return tr('{name}[顺位：{index}]({kind})', name=tr(self.display_name), index=self.index,
+                  kind=tr('官方动作') if self.official_index is not None else tr('额外动作'))
+
+    @property
+    def timing_text(self):
+        note = ''.join(tr(key) for key in self.timing_parts) if self.timing_parts else tr(self.timing_note)
+        if self.timing_reference is not None:
+            return tr(TIMING_REFERENCE, *self.timing_reference, note)
+        return note
 
     @property
     def duration(self):
@@ -48,15 +64,15 @@ def _rules():
 
 
 def activity_name(activity: str, profile_id: str) -> str | None:
-    """Look up exact approved names, resolving weapon-dependent wording."""
+    """Resolve weapon-dependent wording to a canonical Chinese display key."""
     get_profile(profile_id)
     item = _rules()['activities'].get(activity)
     if item is None:
         return None
     label = item['display_name']
-    label = label.replace('开火／近战主攻击', '近战主攻击' if profile_id in MELEE_IDS else '开火')
-    label = label.replace('左手开火／近战推击', '近战推击' if profile_id in MELEE_IDS else '左手开火')
-    return label.replace('换弹／霰弹枪换弹起始', '霰弹枪换弹起始' if profile_id in SHOTGUN_IDS else '换弹')
+    label = label.replace('开火／近战主攻击', tr_noop('近战主攻击') if profile_id in MELEE_IDS else tr_noop('开火'))
+    label = label.replace('左手开火／近战推击', tr_noop('近战推击') if profile_id in MELEE_IDS else tr_noop('左手开火'))
+    return label.replace('换弹／霰弹枪换弹起始', tr_noop('霰弹枪换弹起始') if profile_id in SHOTGUN_IDS else tr_noop('换弹'))
 
 
 @dataclass(frozen=True)
@@ -81,7 +97,7 @@ def _lex(text):
         if text.startswith('/*', i):
             end = text.find('*/', i + 2)
             if end < 0:
-                raise ValueError('QC 注释未闭合')
+                raise ValueError(tr('QC 注释未闭合'))
             i = end + 2
             continue
         start = i
@@ -93,7 +109,7 @@ def _lex(text):
             if i < 0:
                 i = len(text)
             if i == len(text):
-                raise ValueError('QC 字符串未闭合')
+                raise ValueError(tr('QC 字符串未闭合'))
             result.append(_Token(text[start + 1:i], start, i + 1, True))
             i += 1
         elif text[i] in '{}':
@@ -127,19 +143,19 @@ def _commands(text):
             elif t.value == '}':
                 depth -= 1
                 if depth < 0:
-                    raise ValueError('QC 多余的右花括号')
+                    raise ValueError(tr('QC 多余的右花括号'))
             elif depth == 0 and t.value.startswith('$'):
                 starts.append(i)
     if depth:
-        raise ValueError('QC 花括号未闭合')
+        raise ValueError(tr('QC 花括号未闭合'))
     result = []
     for start, end in zip(starts, starts[1:] + [len(tokens)]):
         part = tokens[start:end]
         kind = part[0].value[1:].lower()
         if kind in {'animation', 'sequence'} and len(part) < 2:
-            raise ValueError('QC 指令缺少参数')
+            raise ValueError(tr('QC 指令缺少参数'))
         if kind in {'include', 'declaresequence', 'declareanimation', 'cd', 'pushd', 'popd'}:
-            raise ValueError('动作矫正不支持未展开的 QC include/declare 或动态来源目录')
+            raise ValueError(tr('动作矫正不支持未展开的 QC include/declare 或动态来源目录'))
         result.append(_Command(kind, part[1].value if len(part) > 1 else '', part[0].start, part[-1].end, part))
     return tuple(result)
 
@@ -167,7 +183,7 @@ _OPTION_NAMES = frozenset('fps frames numframes activity loop hidden delta prede
 def _refs(command):
     if command.kind == 'animation':
         if len(command.tokens) < 3 or command.tokens[2].value == '{':
-            raise ValueError('QC animation 缺少来源引用')
+            raise ValueError(tr('QC animation 缺少来源引用'))
         return (command.tokens[2],)
     result = []
     for token in _body(command):
@@ -177,7 +193,7 @@ def _refs(command):
             break
         result.append(token)
     if not result:
-        raise ValueError('QC sequence 缺少动画引用: ' + command.name)
+        raise ValueError(tr('QC sequence 缺少动画引用: {0}', command.name))
     return tuple(result)
 
 
@@ -188,28 +204,28 @@ def _options(command):
     for i, token in enumerate(body):
         key = token.value.lower()
         if not token.quoted and key in {'compress', 'decimate', 'resample', 'fudgeloop', 'append', 'prepend', 'continue'}:
-            raise ValueError('动作矫正暂不支持 QC 时间轴变换: ' + key)
+            raise ValueError(tr('动作矫正暂不支持 QC 时间轴变换: {0}', key))
         if token.quoted or key not in {'fps', 'numframes', 'frames', 'loop', 'activity'}:
             continue
         if key in result:
-            raise ValueError('QC 选项重复: ' + key)
+            raise ValueError(tr('QC 选项重复: {0}', key))
         arity = 0 if key == 'loop' else 2 if key in {'activity', 'frames'} else 1
         if i + arity >= len(body):
-            raise ValueError('QC 选项缺少参数: ' + key)
+            raise ValueError(tr('QC 选项缺少参数: {0}', key))
         if key == 'fps':
             value = _positive(body[i + 1].value)
         elif key == 'frames':
             value = tuple(int(t.value) for t in body[i + 1:i + 3])
             if value[0] < 0 or value[1] < value[0]:
-                raise ValueError('QC frames 无效')
+                raise ValueError(tr('QC frames 无效'))
         elif key == 'numframes':
             value = int(body[i + 1].value)
             if value <= 0:
-                raise ValueError('QC numframes 无效')
+                raise ValueError(tr('QC numframes 无效'))
         elif key == 'activity':
             value = (body[i + 1].value, float(body[i + 2].value))
             if not math.isfinite(value[1]):
-                raise ValueError('QC Activity 权重无效')
+                raise ValueError(tr('QC Activity 权重无效'))
         else:
             value = True
         result[key] = value
@@ -218,13 +234,13 @@ def _options(command):
 
 def _positive(value):
     if isinstance(value, bool):
-        raise ValueError('FPS 必须为有限正数')
+        raise ValueError(tr('FPS 必须为有限正数'))
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
-        raise ValueError('FPS 必须为有限正数') from None
+        raise ValueError(tr('FPS 必须为有限正数')) from None
     if not math.isfinite(number) or number <= 0:
-        raise ValueError('FPS 必须为有限正数')
+        raise ValueError(tr('FPS 必须为有限正数'))
     return number
 
 
@@ -232,7 +248,7 @@ def _effective(count, options):
     if 'frames' in options:
         first, last = options['frames']
         if last >= count:
-            raise ValueError('QC frames 越出来源时间轴')
+            raise ValueError(tr('QC frames 越出来源时间轴'))
         count = last - first + 1
     return options.get('numframes', count)
 
@@ -260,7 +276,7 @@ class _QcDocument:
                 continue
             key = c.name.lower()
             if key in names:
-                raise ValueError('QC 动画/sequence 名称重复: ' + c.name)
+                raise ValueError(tr('QC 动画/sequence 名称重复: {0}', c.name))
             names.add(key)
             if c.kind == 'animation':
                 self.animations[key] = c
@@ -270,7 +286,7 @@ class _QcDocument:
         filename = filename.replace('\\', '/')
         source = (self.path.parent / filename).resolve()
         if source.suffix.lower() != '.smd' or not source.is_relative_to(self.path.parent):
-            raise ValueError('不支持或越界的动画来源: ' + filename)
+            raise ValueError(tr('不支持或越界的动画来源: {0}', filename))
         if source not in self._smd_counts:
             active = False
             times = []
@@ -284,7 +300,7 @@ class _QcDocument:
                     elif active and line.startswith('time '):
                         times.append(int(line.split()[1]))
             if not times or times[0] != 0 or any(b <= a for a, b in zip(times, times[1:])):
-                raise ValueError('SMD 时间轴无效: ' + filename)
+                raise ValueError(tr('SMD 时间轴无效: {0}', filename))
             self._smd_counts[source] = (len(times), times[-1] + 1)
         return self._smd_counts[source]
 
@@ -331,10 +347,10 @@ def _official_slot(command, activity, index, profile, explicit):
         if value is None:
             return None
         if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < len(profile.slots):
-            raise ValueError('官方 sequence 顺位无效')
+            raise ValueError(tr('官方 sequence 顺位无效'))
         slot = profile.slots[value]
         if slot.activity != activity:
-            raise ValueError('官方 sequence 身份与 Activity 不匹配')
+            raise ValueError(tr('官方 sequence 身份与 Activity 不匹配'))
         return slot
     return next((s for s in profile.slots if s.name.lower() == command.name.lower() and s.activity == activity), None)
 
@@ -396,7 +412,7 @@ def _timing_activity(activity, profile):
 
 def _timing(activity, profile, slot, loop):
     if loop:
-        return None, None, None, '循环动作：一轮播放长度；无已确认固定结束计时'
+        return None, None, None, tr_noop('循环动作：一轮播放长度；无已确认固定结束计时')
     normalized = _timing_activity(activity, profile)
     candidates = [slot] if slot is not None else [s for s in profile.slots if _timing_activity(s.activity, profile) == normalized and not s.unused]
     empty_fallback=slot is None and not candidates and _authored_empty_reload(activity,profile.id)
@@ -411,12 +427,16 @@ def _timing(activity, profile, slot, loop):
         if not timer.loop and not timer.flexible and timer.end_frame and timer.fps:
             timers.append((timer.end_frame / timer.fps, timer.end_frame + 1, timer.fps))
     if timers and len(set(timers)) == 1:
-        note = ('作者额外空仓换弹：沿用目标普通换弹的已确认计时限制' if empty_fallback else
-                '目标普通动作的已确认计时限制（非官方 ADS/MIXED 动画）' if activity.startswith(('MIXED_', 'ACT_PRIMARY_', 'ACT_SECONDARY_', 'ACT_TERTIARY_', 'ACT_FOURTH_')) else '官方实际计时槽（零起始 End Frame / FPS）')
+        if empty_fallback:
+            note = tr_noop('作者额外空仓换弹：沿用目标普通换弹的已确认计时限制')
+        elif activity.startswith(('MIXED_', 'ACT_PRIMARY_', 'ACT_SECONDARY_', 'ACT_TERTIARY_', 'ACT_FOURTH_')):
+            note = tr_noop('目标普通动作的已确认计时限制（非官方 ADS/MIXED 动画）')
+        else:
+            note = tr_noop('官方实际计时槽（零起始 End Frame / FPS）')
         return (*timers[0], note)
     if not candidates:
-        return None, None, None, '无官方对应项；依赖 Necola 的实际调用路径'
-    return None, None, None, '尚未确认操作限制时长；原版动画长度不能直接作为操作限制'
+        return None, None, None, tr_noop('无官方对应项；依赖 Necola 的实际调用路径')
+    return None, None, None, tr_noop('尚未确认操作限制时长；原版动画长度不能直接作为操作限制')
 
 
 def load_actions(qc_path, profile_id: str, official_indexes=None, *, include_timers=False) -> tuple[ActionInfo, ...]:
@@ -434,12 +454,15 @@ def load_actions(qc_path, profile_id: str, official_indexes=None, *, include_tim
         refs = document.references(command)
         loop = options.get('loop', False) or any(r.animation and _options(r.animation).get('loop', False) for r in refs)
         duration, count, fps, note = _timing(activity, profile, slot, loop)
+        parts = ()
         if weight == 0:
             role = 'conditional_playback'
-            note += '；Activity 权重为 0，依赖引擎回退或显式调用，不视为禁用'
+            parts = (note, tr_noop('；Activity 权重为 0，依赖引擎回退或显式调用，不视为禁用'))
+            note = ''.join(parts)
         result.append(ActionInfo(index, command.name, activity, slot.index if slot else None,
                                  refs[0].fps, refs[0].frame_count, tuple(r.smd_count for r in refs),
-                                 bool(loop), activity_name(activity, profile_id) or activity, duration, count, fps, note, role))
+                                 bool(loop), activity_name(activity, profile_id) or activity, duration, count, fps,
+                                 note, role, timing_parts=parts))
     return tuple(result)
 
 
@@ -495,7 +518,7 @@ def retime_qc(qc_path, updates: dict[int, float]) -> str:
     normalized = {}
     for index, value in updates.items():
         if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(document.sequences):
-            raise ValueError('sequence 顺位无效')
+            raise ValueError(tr('sequence 顺位无效'))
         normalized[index] = _positive(value)
         round_fps(value)
     if not normalized:

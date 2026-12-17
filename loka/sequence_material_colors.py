@@ -1,6 +1,7 @@
 """Offline palette measurements and shared runtime RGB validation."""
 from __future__ import annotations
 
+from .i18n import tr
 from .sequence_material_phases import PRINT_HEAD, WIRE
 
 SWEEP_COLOR_METHOD = 'authored-print-front-rgb-v3'
@@ -96,5 +97,5 @@ def validate_sweep_color(color):
         return None
     if (not isinstance(color, (tuple, list)) or len(color) != 3
             or any(type(c) is not int or not 0 <= c <= 255 for c in color)):
-        raise ValueError('颜色必须是 0–255 范围内的 RGB 三元组。')
+        raise ValueError(tr('颜色必须是 0–255 范围内的 RGB 三元组。'))
     return tuple(color)

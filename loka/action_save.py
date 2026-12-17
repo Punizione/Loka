@@ -9,7 +9,8 @@ import secrets
 import shutil
 import tempfile
 
-from .action_session import fingerprint, owned_path,with_timing_reference
+from .i18n import tr
+from .action_session import fingerprint, is_ignored_os_file, owned_path, with_timing_reference
 from .weapon_compile import compile_and_fill
 from .vpk_writer import write_vpk
 from .vpk import VpkArchive
@@ -29,7 +30,7 @@ def save_lock(work):
             else:
                 import fcntl
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as error:raise ValueError('此转模结果正在保存或恢复，请稍后重试。') from error
+        except OSError as error:raise ValueError(tr('此转模结果正在保存或恢复，请稍后重试。')) from error
         try:yield
         finally:
             handle.seek(0)
@@ -66,13 +67,13 @@ def _write_json(path, data):
 
 def _destination(path, work, output, source):
     path = Path(path).absolute()
-    if path == source:raise ValueError('动作矫正不能覆盖原始来源。')
+    if path == source:raise ValueError(tr('动作矫正不能覆盖原始来源。'))
     if path == output:return owned_path(path, output.parent)
     owned_path(path, work)
     allowed = (path.is_relative_to(work/'pack') or path.is_relative_to(work/'v_dec/_converted')
                or path in {work/'compile_result.json', work/'action_correction_state.json',
                            work/'v_dec/sequence_plan.json',work/'v_dec/animation_semantics.json'})
-    if not allowed:raise ValueError('保存目标不是成品工作资源: ' + str(path))
+    if not allowed:raise ValueError(tr('保存目标不是成品工作资源: {0}', str(path)))
     return path
 
 
@@ -84,19 +85,19 @@ def _rollback(journal_path, journal, work, output, source):
             current = fingerprint(destination) if destination.is_file() else None
             if current == item['old_hash']:continue
             if current != item['new_hash']:
-                raise ValueError('提交后文件被外部修改，保留现场: ' + str(destination))
+                raise ValueError(tr('提交后文件被外部修改，保留现场: {0}', str(destination)))
             if item['old_hash'] is None:
                 destination.unlink()
             else:
                 backup = owned_path(item['backup'], journal_path.parent/'backup')
                 if not backup.is_file() or fingerprint(backup) != item['old_hash']:
-                    raise ValueError('恢复备份校验失败: ' + str(backup))
+                    raise ValueError(tr('恢复备份校验失败: {0}', str(backup)))
                 _atomic_copy(backup, destination)
         except Exception as error:errors.append(str(error))
     journal['status'] = 'recovery_required' if errors else 'rolled_back'
     journal['recovery_errors'] = errors
     _write_json(journal_path, journal)
-    if errors:raise ValueError('保存未完全恢复；保留事务备份 ' + str(journal_path.parent) + '\n' + '\n'.join(errors))
+    if errors:raise ValueError(tr('保存未完全恢复；保留事务备份 {0}\n{1}', str(journal_path.parent), '\n'.join(errors)))
 
 
 def recover_pending(work_dir, output_path, input_path, *, locked=False):
@@ -109,7 +110,7 @@ def recover_pending(work_dir, output_path, input_path, *, locked=False):
         owned_path(path, parent)
         journal = json.loads(path.read_text(encoding='utf-8'))
         if journal.get('version') != 1 or (journal.get('work_dir'),journal.get('output_path'),journal.get('input_path')) != (str(work),str(output),str(source)):
-            raise ValueError('恢复记录身份无效: ' + str(path))
+            raise ValueError(tr('恢复记录身份无效: {0}', str(path)))
         if journal['status'] in ('prepared','committing','recovery_required'):
             _rollback(path, journal, work, output, source)
 
@@ -123,7 +124,7 @@ def _commit(work, output, source, replacements, expected, check):
     for index,(destination,staged) in enumerate(replacements.items()):
         destination = _destination(destination, work, output, source)
         current = fingerprint(destination) if destination.is_file() else None
-        if current != expected.get(destination):raise ValueError('提交前文件已被修改: ' + str(destination))
+        if current != expected.get(destination):raise ValueError(tr('提交前文件已被修改: {0}', str(destination)))
         backup = transaction/'backup'/str(index)
         if current is not None:shutil.copy2(destination, backup)
         operations.append({'destination':str(destination),'backup':str(backup),'old_hash':current,
@@ -139,11 +140,11 @@ def _commit(work, output, source, replacements, expected, check):
             check()
             destination = _destination(destination,work,output,source)
             current = fingerprint(destination) if destination.is_file() else None
-            if current != item['old_hash']:raise ValueError('提交期间文件已被修改: ' + str(destination))
+            if current != item['old_hash']:raise ValueError(tr('提交期间文件已被修改: {0}', str(destination)))
             if staged is None:destination.unlink()
             else:_atomic_copy(staged,destination)
             actual = fingerprint(destination) if destination.is_file() else None
-            if actual != item['new_hash']:raise ValueError('保存写入校验失败: ' + str(destination))
+            if actual != item['new_hash']:raise ValueError(tr('保存写入校验失败: {0}', str(destination)))
         journal['status'] = 'committed';_write_json(path,journal)
     except BaseException as failure:
         try:_rollback(path,journal,work,output,source)
@@ -155,17 +156,17 @@ def _commit(work, output, source, replacements, expected, check):
 def _verify_unchanged_entries(original, candidate, allowed, check):
     before, after = VpkArchive(original, include_all=True), VpkArchive(candidate, include_all=True)
     if set(before.entries)-allowed != set(after.entries)-allowed:
-        raise ValueError('矫正封包改变了非目标资源清单。')
+        raise ValueError(tr('矫正封包改变了非目标资源清单。'))
     for key in sorted(set(before.entries)-allowed):
         check()
         if before.original_names[key] != after.original_names[key] or before.read(key) != after.read(key):
-            raise ValueError('矫正封包改变了非目标资源: ' + key)
+            raise ValueError(tr('矫正封包改变了非目标资源: {0}', key))
 
 
 def save_session(session, *, cancelled=None, on_log=None):
     log = on_log or (lambda message:None)
     def check():
-        if cancelled and cancelled():raise InterruptedError('动作矫正保存已取消。')
+        if cancelled and cancelled():raise InterruptedError(tr('动作矫正保存已取消。'))
     with save_lock(session.work_dir):
         check();session.check_unchanged()
         changes = session.changes
@@ -179,8 +180,10 @@ def save_session(session, *, cancelled=None, on_log=None):
         candidate = output.parent/(output.stem+'.loka_action_'+secrets.token_hex(8)+'.vpk')
         candidate_hash = None
         try:
-            log('准备动作矫正副本')
-            shutil.copytree(session.pack_dir, stage/'pack')
+            log(tr('准备动作矫正副本'))
+            # Non-target resources come from the verified VPK, independent of local pack edits.
+            archive = VpkArchive(output, include_all=True)
+            archive.extract_to(stage/'pack', cancelled=cancelled)
             by_model = {}
             for change in changes:
                 updates=by_model.setdefault(change.model_index,{})
@@ -195,7 +198,8 @@ def save_session(session, *, cancelled=None, on_log=None):
                 model = session.models[model_index]
                 staged_qc = stage/model.qc_path.relative_to(work)
                 staged_qc.parent.parent.mkdir(parents=True,exist_ok=True)
-                shutil.copytree(model.qc_path.parent, staged_qc.parent)
+                shutil.copytree(model.qc_path.parent, staged_qc.parent,
+                    ignore=lambda _dir, names: [n for n in names if is_ignored_os_file(n)])
                 assignments={destination:donor for (i,destination),donor in session.assignments.items() if i==model_index}
                 staged_qc.write_text(permute_qc(model.qc_path,assignments,model.profile_id),encoding='utf-8',newline='\n')
                 staged_qc.write_text(round_qc_fps(retime_qc(staged_qc,updates)), encoding='utf-8',newline='\n')
@@ -236,13 +240,13 @@ def save_session(session, *, cancelled=None, on_log=None):
                     for i,index in session.removed_sequences:
                         if i==model_index:next_origins[str(model.qc_path)].pop(document.sequences[index].name,None)
                 origins = {staged:next_origins[original] for staged,original in original_qcs.items()}
-            log('编译并验证修改后的 V 模')
+            log(tr('编译并验证修改后的 V 模'))
             compiled = compile_and_fill(stage/'pack',qc_paths,session.options.compiler_path,
                 game_path=session.options.game_path,retired_models=retired,
                 archive_names=session.result.archive_names,keep_ads=session.options.keep_ads,
                 bindings=bindings,semantic_origins=origins,cancelled=cancelled,on_log=log)
             check();session.check_unchanged()
-            log('封包并核对未修改资源')
+            log(tr('封包并核对未修改资源'))
             package = write_vpk(stage/'pack',candidate,archive_names=compiled.archive_names,
                 forbidden_paths=[source,output],cancelled=cancelled,on_log=log)
             candidate_hash = package.sha256
@@ -334,7 +338,7 @@ def save_session(session, *, cancelled=None, on_log=None):
                 if staged is None:next_fingerprints.pop(destination,None)
                 else:next_fingerprints[destination]=fingerprint(staged)
             accepted_package=replace(package,path=str(output))
-            log('校验通过，替换成品 QC 和 VPK')
+            log(tr('校验通过，替换成品 QC 和 VPK'))
             journal = _commit(work,output,source,replacements,session.fingerprints,check)
             session.result.compiled_models = records
             session.result.archive_names = compiled.archive_names
@@ -346,9 +350,9 @@ def save_session(session, *, cancelled=None, on_log=None):
             session._inventory=set(next_fingerprints)
             session.discard()
             session._preview_models.clear()
-            try:log('动作矫正已保存；恢复备份: '+str(journal.parent))
+            try:log(tr('动作矫正已保存；恢复备份: {0}', str(journal.parent)))
             except Exception as error:
-                session.result.warnings.append('动作矫正已保存，状态日志未能刷新: '+str(error))
+                session.result.warnings.append(tr('动作矫正已保存，状态日志未能刷新: {0}', str(error)))
             return accepted_package
         finally:
             try:
@@ -357,4 +361,4 @@ def save_session(session, *, cancelled=None, on_log=None):
             except OSError as error:
                 # Cleanup cannot revoke a successful publication or obscure the
                 # original staging/commit error. Keep the identifiable candidate.
-                session.result.warnings.append('动作矫正候选文件未能清理，保留在 '+str(candidate)+': '+str(error))
+                session.result.warnings.append(tr('动作矫正候选文件未能清理，保留在 {0}: {1}', str(candidate), str(error)))

@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path, PurePosixPath
 
+from .i18n import tr
+from .core.constants import MDL_VERSIONS_USING_SOURCE_MODEL_49
 from .core.mdl_data import SourceMdlFileData49
-from .core.mdl_file import SourceMdlFile49
-from .core.reader import BinaryReader
+from .core.mdl_file import read_mdl_headers, version_compatibility_candidate
 from .vpk import VpkArchive
 
 # Standard L4D2 viewmodel paths.
@@ -50,24 +51,25 @@ def model_relative_path(value: str) -> str:
     if (not value or any(p in ("", ".", "..") or ":" in p or
                          any(c in p for c in '\x00\r\n"<>|?*') or p.endswith((".", " "))
                          for p in parts)):
-        raise ValueError(f"无效的模型引用路径: {value!r}")
+        raise ValueError(tr('无效的模型引用路径: {0}', repr(value)))
     return "/".join(parts)
 
 
 def read_reference_data(raw: bytes) -> SourceMdlFileData49:
     """Read only header and include table; never decode dependency geometry."""
-    if raw[:4] != b"IDST" or int.from_bytes(raw[4:8], "little") not in (44, 45, 46, 47, 48, 49, 54, 55, 56, 58, 59):
-        raise ValueError("include 依赖不是受支持的 Source MDL")
+    version = int.from_bytes(raw[4:8], "little")
+    if raw[:4] != b"IDST" or (version not in MDL_VERSIONS_USING_SOURCE_MODEL_49
+                              and not version_compatibility_candidate(version)):
+        raise ValueError(tr("include 依赖不是受支持的 Source MDL"))
     data = SourceMdlFileData49()
-    parser = SourceMdlFile49(BinaryReader(raw), data)
     try:
-        parser.read_mdl_header00("dependency header")
-        parser.read_mdl_header01("dependency header 01")
-        parser.read_model_groups()
+        read_mdl_headers(raw, data, read_groups=True)
     except Exception as error:
-        raise ValueError(f"include 依赖的 MDL 数据不完整: {error}") from error
+        if version == 53:
+            raise ValueError(tr("include 依赖不是受支持的 Source MDL")) from error
+        raise ValueError(tr('include 依赖的 MDL 数据不完整: {0}', error)) from error
     if len(data.theModelGroups or []) != data.includeModelCount:
-        raise ValueError("include 依赖的模型引用表不完整")
+        raise ValueError(tr("include 依赖的模型引用表不完整"))
     return data
 
 
@@ -218,13 +220,13 @@ def copy_include_dependencies(mdl_path: str, data: SourceMdlFileData49,
     def visit(ref: str) -> None:
         rel = model_relative_path(ref)
         if not rel.lower().endswith(".mdl"):
-            raise ValueError(f"include 引用不是 .mdl: {rel}")
+            raise ValueError(tr('include 引用不是 .mdl: {0}', rel))
         key = rel.lower()
         if key in visiting:
             return
         located = locate(rel)
         if located is None:
-            raise FileNotFoundError(f"未找到 include 依赖 models/{rel}；请配置游戏路径或提供对应模型文件")
+            raise FileNotFoundError(tr('未找到 include 依赖 models/{0}；请配置游戏路径或提供对应模型文件', rel))
         raw, provider = located
         visiting.add(key)
         pending[key] = (rel, raw)
@@ -237,7 +239,7 @@ def copy_include_dependencies(mdl_path: str, data: SourceMdlFileData49,
             if companion_source is not None:
                 pending[companion.lower()] = (companion, companion_source[0])
             elif suffix == ".ani" and dependency.animBlockCount > 0:
-                raise FileNotFoundError(f"include 动画库缺少同版本的 ANI 文件: models/{companion}")
+                raise FileNotFoundError(tr('include 动画库缺少同版本的 ANI 文件: models/{0}', companion))
         for group in dependency.theModelGroups or []:
             visit(group.theFileName)
 
@@ -249,11 +251,11 @@ def copy_include_dependencies(mdl_path: str, data: SourceMdlFileData49,
     for rel, raw in pending.values():
         destination = output / rel
         if not destination.resolve().is_relative_to(output):
-            raise ValueError(f"依赖输出路径越界: {rel}")
+            raise ValueError(tr('依赖输出路径越界: {0}', rel))
         if destination.resolve() in source_files:
-            raise ValueError(f"依赖输出会覆盖输入文件，请选择其他输出目录: {destination}")
+            raise ValueError(tr('依赖输出会覆盖输入文件，请选择其他输出目录: {0}', destination))
         if destination.exists() and destination.read_bytes() != raw:
-            raise FileExistsError(f"输出目录已有不同的 include 依赖: {destination}")
+            raise FileExistsError(tr('输出目录已有不同的 include 依赖: {0}', destination))
     written = []
     for rel, raw in pending.values():
         destination = output / rel

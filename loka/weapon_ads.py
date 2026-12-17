@@ -4,6 +4,8 @@ from pathlib import Path
 import json
 import math
 
+from .i18n import tr
+
 
 @lru_cache(maxsize=1)
 def ads_activities():
@@ -29,23 +31,23 @@ def remove_ads_layers(text,removed_names):
         token=tokens[i];key=token.value.lower()
         if token.quoted or key not in ('addlayer','blendlayer'):
             i+=1;continue
-        if i+1>=len(tokens):raise ValueError('QC layer 缺少引用')
+        if i+1>=len(tokens):raise ValueError(tr('QC layer 缺少引用'))
         reference=tokens[i+1]
         if reference.value.lower() not in removed_names:
             i+=2;continue
         last=i+1
         if key=='blendlayer':
-            if last+4>=len(tokens):raise ValueError('QC blendlayer 缺少四个范围参数')
+            if last+4>=len(tokens):raise ValueError(tr('QC blendlayer 缺少四个范围参数'))
             for number in tokens[last+1:last+5]:
                 try:value=float(number.value)
-                except ValueError as error:raise ValueError('QC blendlayer 范围参数无效') from error
-                if not math.isfinite(value):raise ValueError('QC blendlayer 范围参数无效')
+                except ValueError as error:raise ValueError(tr('QC blendlayer 范围参数无效')) from error
+                if not math.isfinite(value):raise ValueError(tr('QC blendlayer 范围参数无效'))
             last+=4
         while last+1<len(tokens) and not tokens[last+1].quoted:
             option=tokens[last+1].value.lower()
             if option in ('xfade','spline','noblend','local'):last+=1
             elif option=='poseparameter':
-                if last+2>=len(tokens):raise ValueError('QC layer poseparameter 缺少名称')
+                if last+2>=len(tokens):raise ValueError(tr('QC layer poseparameter 缺少名称'))
                 last+=2
             else:break
         changes.append((token.start,tokens[last].end,''))

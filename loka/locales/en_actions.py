@@ -1,6 +1,8 @@
 """English text for action correction controls and preview presentation."""
 
 MESSAGES = {
+    '相同 Activity 交换整套动作；近战 SHOOT_LAYER 与三方向 HIT 可互换。目标有官方计时则匹配时长，无计时则保留换入动作 FPS。':
+        'Swap complete actions with matching Activities. Melee SHOOT_LAYER and all three HIT directions are interchangeable. Match the target’s official duration when available, otherwise keep the incoming FPS.',
     '{duration:.3f} 秒 · {name}': '{duration:.3f} s · {name}',
     '{name} · 时长不可用': '{name} · Duration unavailable',
     '选项时长按当前有效 FPS 计算，表示单轮播放时间，不包含开始延时和末尾淡出。': 'Durations use the current effective FPS and show one cycle, excluding start delay and the final fade-out.',
@@ -58,7 +60,6 @@ MESSAGES = {
     '当前 V 模': 'Current viewmodel',
     '{duration:.2f} 秒': '{duration:.2f} s',
     '   帧 {frame} / {last}': '   Frame {frame} / {last}',
-    '动作矫正': 'Action correction',
     '选择 V 模…': 'Select viewmodel…',
     '原版模型对比': 'Compare original model',
     '未载入武器': 'No weapon loaded',
@@ -101,7 +102,6 @@ MESSAGES = {
     '选择游戏原版手臂，或从任意目录选择 MDL：': 'Select original game arms, or choose an MDL from any folder:',
     '从文件选择…': 'Choose file…',
     '选择手臂模型': 'Select arms model',
-    'Source 模型 (*.mdl)': 'Source models (*.mdl)',
     '手臂载入已取消。': 'Arms loading cancelled.',
     '预览手臂已挂载。': 'Preview arms attached.',
     '手臂载入失败：{error}': 'Failed to load arms: {error}',
@@ -165,7 +165,6 @@ MESSAGES = {
     '{count} 项预览提示，详见“模型与引用详情”。': '{count} preview notes; see “Model and reference details”.',
     ' {count} 项预览提示，详见模型与引用详情。': ' {count} preview notes; see model and reference details.',
     '确认': 'Confirm',
-    '取消': 'Cancel',
     '未保存的动作改动': 'Unsaved action changes',
     '当前动作矫正有未保存的序列或 FPS 改动。是否保存？': 'Action correction has unsaved sequence or FPS changes. Save them?',
     '不保存': 'Discard',

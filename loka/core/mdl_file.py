@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import struct
 from typing import Optional
 
+from ..i18n import tr
+from ..runtime_options import option_enabled
 from .constants import (
     MAX_LOCAL_NODES,
     MAX_STUDIO_HITBOX_SETS,
@@ -72,7 +75,103 @@ except ImportError:  # pragma: no cover - keeps the parser usable without it
         """Fallback base when :mod:`loka.core.ani` is unavailable."""
 
 
-__all__ = ["SourceMdlFile49"]
+__all__ = ["SourceMdlFile49", "read_mdl_headers", "version_compatibility_candidate"]
+
+
+def version_compatibility_candidate(version: int) -> bool:
+    return version == 53 and option_enabled(1)
+
+
+def _validate_v49_layout(raw: bytes) -> None:
+    """Check on-disk ranges before the legacy readers follow offsets or clamp counts."""
+    size = len(raw)
+    if size < 408 or raw[:4] != b"IDST" or struct.unpack_from("<i", raw, 76)[0] != size:
+        raise ValueError("MDL version 53 does not have a v49 header/length")
+
+    def check_table(count, offset, stride):
+        if (count < 0 or not 0 <= offset <= size
+                or (count and (offset < 408 or count * stride > size - offset))):
+            raise ValueError(f"Invalid v49 table range (count={count}, offset={offset}, stride={stride})")
+
+    def check_string(offset):
+        if not 408 <= offset < size or raw.find(b"\0", offset) < 0:
+            raise ValueError(f"Invalid v49 string offset {offset}")
+
+    # Count/offset pairs in studiohdr_t and the full v49 on-disk record sizes.
+    for field, stride in (
+        (156, 216), (164, 56), (172, 12), (180, 100), (188, 212),  # skeleton and motion
+        (204, 64), (212, 4), (232, 16), (240, 92),  # materials, parts, attachments
+        (260, 4), (268, 20), (276, 12), (284, 16), (292, 20), (300, 20),
+        (320, 32), (336, 8), (352, 8), (384, 20),
+    ):
+        count, offset = struct.unpack_from("<ii", raw, field)
+        check_table(count, offset, stride)
+
+    refs, families, skin_offset = struct.unpack_from("<iii", raw, 220)
+    if refs < 0 or families < 0:
+        raise ValueError("Invalid v49 skin counts")
+    check_table(families, skin_offset, refs * 2)
+    nodes, transitions, names = struct.unpack_from("<iii", raw, 248)
+    check_table(nodes, transitions, nodes)
+    check_table(nodes, names, 4)
+    offset, length = struct.unpack_from("<ii", raw, 312)
+    check_table(length, offset, 1)
+    by_name = struct.unpack_from("<i", raw, 364)[0]
+    if by_name:
+        check_table(struct.unpack_from("<i", raw, 156)[0], by_name, 1)
+
+    header2 = struct.unpack_from("<i", raw, 400)[0]
+    if header2:
+        check_table(1, header2, 256)
+        transforms, offset = struct.unpack_from("<ii", raw, header2)
+        check_table(transforms, offset, 100)
+        linear, name_copy = struct.unpack_from("<ii", raw, header2 + 16)
+        if linear:
+            table = header2 + linear
+            check_table(1, table, 64)
+            bones, *arrays = struct.unpack_from("<10i", raw, table)
+            for relative, stride in zip(arrays, (4, 4, 12, 16, 12, 48, 12, 12, 16)):
+                check_table(bones, table + relative, stride)
+        if name_copy:
+            check_string(header2 + name_copy)
+
+    for field in (308, 348):  # surface property and animation block filename
+        offset = struct.unpack_from("<i", raw, field)[0]
+        if offset:
+            check_string(offset)
+    groups, offset = struct.unpack_from("<ii", raw, 336)
+    for record in range(offset, offset + groups * 8, 8):
+        label, filename = struct.unpack_from("<ii", raw, record)
+        if label:
+            check_string(record + label)
+        if not filename:
+            raise ValueError("Missing v49 include filename")
+        check_string(record + filename)
+
+
+def read_mdl_headers(raw: bytes, data: SourceMdlFileData49, *, path: str = "",
+                     read_groups: bool = False, override_version: int | None = None) -> SourceMdlFile49:
+    """Read headers once and resolve a relabelled v49 before version-dependent decoding."""
+    reader = BinaryReader(raw, path)
+    parser = SourceMdlFile49(reader, data)
+    parser.read_mdl_header00("MDL File Header 00")
+    compatible = version_compatibility_candidate(data.version)
+    if compatible:
+        _validate_v49_layout(raw)
+    elif data.version == 53 and override_version is None:
+        raise ValueError("MDL version 53 is not currently supported.")
+    parser.read_mdl_header01("MDL File Header 01")
+    if compatible or read_groups:
+        header_end = reader.position
+        parser.read_model_groups()
+        if compatible and len(data.theModelGroups or []) != data.includeModelCount:
+            raise ValueError(tr("include 依赖的模型引用表不完整"))
+        reader.seek(header_end)
+    if compatible:
+        data.version = 49 if override_version is None else override_version
+        if data.studioHeader2Offset:
+            reader.seek(data.studioHeader2Offset)
+    return parser
 
 
 class SourceMdlFile49(
@@ -257,9 +356,7 @@ class SourceMdlFile49(
     def read_mdl_header02(self, log_description: str) -> None:
         """Implement ``ReadMdlHeader02`` -- the ``studiohdr2_t`` block.
 
-        NOTE: ``bodygroupPresetOffset`` is stored *relative to the start of this
-        structure* (i.e. to ``studioHeader2Offset``), which is why the VB adds
-        ``fileOffsetStart``.
+        Positive bodygroup preset offsets are relative to this header's start.
         """
         reader = self.theInputFileReader
         data = self.theMdlFileData
@@ -288,7 +385,8 @@ class SourceMdlFile49(
         data.unknownValue = reader.read_int32()
 
         data.bodygroupPresetCount = reader.read_int32()
-        data.bodygroupPresetOffset = file_offset_start + reader.read_int32()
+        relative_offset = reader.read_int32()
+        data.bodygroupPresetOffset = file_offset_start + relative_offset if relative_offset > 0 else 0
 
         for i in range(len(data.reserved)):
             data.reserved[i] = reader.read_int32()

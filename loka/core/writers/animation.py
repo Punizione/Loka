@@ -12,6 +12,8 @@ from ..ani import (
     SourceMdlAnimation,
     euler_angles_to_quaternion,
     extract_anim_value,
+    local_bind_poses,
+    stored_quaternion as _stored_euler_to_quaternion,
     to_euler_angles,
     vector_yaw_rotate,
 )
@@ -57,21 +59,6 @@ def _quaternion_multiply(a: SourceQuaternion, b: SourceQuaternion) -> SourceQuat
 def _quaternion_conjugate(a: SourceQuaternion) -> SourceQuaternion:
     """Conjugate (= inverse for unit quaternions) of ``a``."""
     return SourceQuaternion(-a.x, -a.y, -a.z, a.w)
-
-
-def _stored_euler_to_quaternion(rotation: SourceVector) -> SourceQuaternion:
-    """Stored-slot rotation triple -> quaternion (the studiomdl convention).
-
-    The MDL stores per-bone rotations as ``RadianEuler`` triples.  studiomdl's
-    ``QuaternionSMAngles`` converts them with ``AngleQuaternion`` after the
-    engine's cyclic ``RadianEuler`` -> ``QAngle`` remapping, so the
-    ``EulerAnglesToQuaternion`` (pitch, yaw, roll) arguments are taken from the
-    stored slots in ``(y, z, x)`` order, with relative rotations composed as
-    ``delta = base^-1 * full``.
-    """
-    return euler_angles_to_quaternion(
-        SourceVector(rotation.y, rotation.z, rotation.x)
-    )
 
 
 def add_subtract_base_pose(
@@ -136,16 +123,6 @@ def _degrees_to_radians(degrees: float) -> float:
 def _radians_to_degrees(radians: float) -> float:
     """Implement ``MathModule.RadiansToDegrees`` -- ``radians * 180 / pi``."""
     return radians * 180 / _PI
-
-
-def _is_populated(a_list) -> bool:
-    """Stand-in for the VB ``IsNot Nothing`` tests on the frame-anim lists.
-
-    The Python port initialises ``theBoneConstantInfos`` /
-    ``theBoneFrameDataInfos`` to ``[]`` where VB leaves them ``Nothing``, so an
-    empty list and ``Nothing`` have to be treated the same way.
-    """
-    return a_list is not None and len(a_list) > 0
 
 
 def _dotnet_double_to_string(value: float) -> str:
@@ -373,6 +350,68 @@ def calc_bone_position(
 # ===========================================================================
 
 
+def _animation_section_frame(desc, frame):
+    step = desc.sectionFrameCount
+    if not step:
+        return 0, frame
+    if desc.frameCount > step and frame == desc.frameCount - 1:
+        return desc.frameCount // step + 1, 0
+    return divmod(frame, step)
+
+
+def _frame_animation_line(bone, index, block, frame, flags):
+    line = AnimationFrameLine()
+    line.boneIndex = index
+    # Relative animation positions start from zero.
+    if flags & SourceMdlAnimationDesc49.STUDIO_DELTA:
+        line.position.debug_text = line.rotation.debug_text = "ZERO"
+    else:
+        line.position, line.rotation = bone.position.copy(), bone.rotation.copy()
+        line.position.debug_text = line.rotation.debug_text = "BONE"
+    flag = block.theBoneFlags[index]
+
+    def position(value, label):
+        line.position = SourceVector(value.x, value.y, value.z)
+        line.position.debug_text = label
+
+    def rotation(value, label):
+        line.rotationQuat = value.quaternion
+        line.rotation = to_euler_angles(line.rotationQuat)
+        line.rotation.debug_text = label
+
+    if block.theBoneConstantInfos:
+        info = block.theBoneConstantInfos[index]
+        if flag & SourceAniFrameAnim49.STUDIO_FRAME_RAWROT:
+            rotation(info.theConstantRawRot, "RAWROT")
+        if flag & SourceAniFrameAnim49.STUDIO_FRAME_RAWPOS:
+            position(info.theConstantRawPos, "RAWPOS")
+        if flag & SourceAniFrameAnim49.STUDIO_FRAME_CONST_POS2:
+            position(info.theConstantPosition2, "FRAME_CONST_POS2")
+        if flag & SourceAniFrameAnim49.STUDIO_FRAME_CONST_ROT2:
+            rotation(info.theConstantRotation2, "FRAME_CONST_ROT2")
+    if block.theBoneFrameDataInfos:
+        info = block.theBoneFrameDataInfos[frame][index]
+        if flag & SourceAniFrameAnim49.STUDIO_FRAME_ANIMROT:
+            rotation(info.theAnimRotation, "ANIMROT")
+        if flag & SourceAniFrameAnim49.STUDIO_FRAME_ANIMPOS:
+            position(info.theAnimPosition, "ANIMPOS")
+        if flag & SourceAniFrameAnim49.STUDIO_FRAME_FULLANIMPOS:
+            position(info.theFullAnimPosition, "FULLANIMPOS")
+        if flag & SourceAniFrameAnim49.STUDIO_FRAME_ANIM_ROT2:
+            rotation(info.theAnimRotationUnknown, "FRAME_ANIM_ROT2")
+    return line
+
+
+def _bind_frame_lines(bones):
+    result = {}
+    for index, (position, rotation) in enumerate(local_bind_poses(bones)):
+        line = AnimationFrameLine()
+        line.boneIndex = index
+        line.position, line.rotation = position, rotation
+        result[index] = line
+    return result
+
+
 def calc_animation(
     mdl_file_data: SourceMdlFileData49,
     a_sequence_desc: Optional[SourceMdlSequenceDesc],
@@ -398,18 +437,12 @@ def calc_animation(
 
     anim_index = 0
 
-    # sectionIndex / sectionFrameIndex select the animation section this frame
-    # lives in.  VB: CInt(Math.Truncate(frameIndex / anAnimationDesc.sectionFrameCount)).
-    if an_animation_desc.sectionFrameCount == 0:
-        section_index = 0
-        section_frame_index = frame_index
-    else:
-        section_index = int(
-            math.trunc(frame_index / an_animation_desc.sectionFrameCount)
-        )
-        section_frame_index = frame_index - (
-            section_index * an_animation_desc.sectionFrameCount
-        )
+    section_index, section_frame_index = _animation_section_frame(an_animation_desc, frame_index)
+    if an_animation_desc.flags & SourceMdlAnimationDesc49.STUDIO_FRAMEANIM:
+        block = an_animation_desc.theSectionsOfFrameAnim[section_index]
+        return {i: _frame_animation_line(bone, i, block, section_frame_index, an_animation_desc.flags)
+                for i, bone in enumerate(mdl_file_data.theBones or ())
+                if not only_write_corrective_animation_root_bones or bone.parentBoneIndex == -1}
 
     an_animation: Optional[SourceMdlAnimation] = None
     a_section_of_animation: Optional[list[SourceMdlAnimation]] = None
@@ -427,12 +460,6 @@ def calc_animation(
     for bone_index in range(len(bones)):
         a_bone = bones[bone_index]
 
-        if (
-            only_write_corrective_animation_root_bones
-            and a_bone.parentBoneIndex != -1
-        ):
-            continue
-
         if a_sequence_desc is not None:
             a_weight = a_sequence_desc.theBoneWeights[bone_index]
         else:
@@ -440,6 +467,9 @@ def calc_animation(
             #       assign 1 so that the following code will add frame lines for
             #       this $animation.
             a_weight = 1
+
+        if only_write_corrective_animation_root_bones and a_bone.parentBoneIndex != -1:
+            a_weight = 0
 
         if an_animation is not None and an_animation.boneIndex == bone_index:
             if a_weight > 0:
@@ -700,11 +730,8 @@ def write_skeleton_section_for_animation(
     without a line terminator; the caller owns encoding and line endings (see
     :class:`loka.core.writers.smd.SmdFile49`).
 
-    ``only_write_corrective_animation_root_bones`` is the VB ``Optional``
-    parameter: the corrective-animation SMDs are written with it ``True``, which
-    forces a single frame and zeroes the positions.  ``a_sequence_desc`` is
-    ``None`` for every bone-animation SMD (and for the corrective ones);
-    ``theSequenceDescs`` is normally only set for a sequence pass.
+    The historical corrective flag now writes a single complete reference
+    pose. The matching delta SMD composes its tracks with that same base.
 
     ``subtract_base_frame_lines`` is the subtract-correction extension: when
     given (the base idle animation's frame 0, from :func:`calc_animation`),
@@ -732,170 +759,18 @@ def write_skeleton_section_for_animation(
     write_line("skeleton")
 
     if mdl_file_data.theBones is not None:
-        frame_count = an_animation_desc.frameCount
-        if only_write_corrective_animation_root_bones:
-            frame_count = 1
-
+        corrective = only_write_corrective_animation_root_bones
+        if corrective or getattr(an_animation_desc, 'theCorrectiveAnimationSymbol', ''):
+            subtract_base_frame_lines = _bind_frame_lines(mdl_file_data.theBones)
+        frame_count = 1 if corrective else an_animation_desc.frameCount
         for frame_index in range(frame_count):
-            # Me.theAnimationFrameLines.Clear() -- a fresh mapping per frame.
-            the_animation_frame_lines: dict[int, AnimationFrameLine] = {}
-
-            if (an_animation_desc.flags & SourceMdlAnimationDesc49.STUDIO_FRAMEANIM) != 0:
-                if an_animation_desc.sectionFrameCount == 0:
-                    section_index = 0
-                    section_frame_index = frame_index
-                else:
-                    section_index = int(
-                        math.trunc(frame_index / an_animation_desc.sectionFrameCount)
-                    )
-                    section_frame_index = frame_index - (
-                        section_index * an_animation_desc.sectionFrameCount
-                    )
-                a_section_of_animation: SourceAniFrameAnim49 = (
-                    an_animation_desc.theSectionsOfFrameAnim[section_index]
-                )
-
-                for bone_index in range(len(mdl_file_data.theBones)):
-                    a_bone = mdl_file_data.theBones[bone_index]
-
-                    if (
-                        only_write_corrective_animation_root_bones
-                        and a_bone.parentBoneIndex != -1
-                    ):
-                        continue
-
-                    a_frame_line = AnimationFrameLine()
-                    a_frame_line.boneIndex = bone_index
-                    the_animation_frame_lines[bone_index] = a_frame_line
-
-                    a_frame_line.position = SourceVector()
-                    a_frame_line.rotation = SourceVector()
-
-                    # Relative animation positions start from zero.
-                    if (an_animation_desc.flags & SourceMdlAnimationDesc49.STUDIO_DELTA) > 0:
-                        a_frame_line.position.x = 0
-                        a_frame_line.position.y = 0
-                        a_frame_line.position.z = 0
-                        a_frame_line.position.debug_text = "ZERO"
-                        a_frame_line.rotation.x = 0
-                        a_frame_line.rotation.y = 0
-                        a_frame_line.rotation.z = 0
-                        a_frame_line.rotation.debug_text = "ZERO"
-                    else:
-                        a_frame_line.position.x = a_bone.position.x
-                        a_frame_line.position.y = a_bone.position.y
-                        a_frame_line.position.z = a_bone.position.z
-                        a_frame_line.position.debug_text = "BONE"
-                        a_frame_line.rotation.x = a_bone.rotation.x
-                        a_frame_line.rotation.y = a_bone.rotation.y
-                        a_frame_line.rotation.z = a_bone.rotation.z
-                        a_frame_line.rotation.debug_text = "BONE"
-
-                    bone_flag = a_section_of_animation.theBoneFlags[bone_index]
-
-                    if _is_populated(a_section_of_animation.theBoneConstantInfos):
-                        a_bone_constant_info = (
-                            a_section_of_animation.theBoneConstantInfos[bone_index]
-                        )
-                        if (
-                            bone_flag & SourceAniFrameAnim49.STUDIO_FRAME_RAWROT
-                        ) > 0:
-                            a_frame_line.rotation = to_euler_angles(
-                                a_bone_constant_info.theConstantRawRot.quaternion
-                            )
-                            a_frame_line.rotation.debug_text = "RAWROT"
-                        if (
-                            bone_flag & SourceAniFrameAnim49.STUDIO_FRAME_RAWPOS
-                        ) > 0:
-                            a_frame_line.position.x = (
-                                a_bone_constant_info.theConstantRawPos.x
-                            )
-                            a_frame_line.position.y = (
-                                a_bone_constant_info.theConstantRawPos.y
-                            )
-                            a_frame_line.position.z = (
-                                a_bone_constant_info.theConstantRawPos.z
-                            )
-                            a_frame_line.position.debug_text = "RAWPOS"
-                        if (
-                            bone_flag & SourceAniFrameAnim49.STUDIO_FRAME_CONST_POS2
-                        ) > 0:
-                            a_frame_line.position.x = (
-                                a_bone_constant_info.theConstantPosition2.x
-                            )
-                            a_frame_line.position.y = (
-                                a_bone_constant_info.theConstantPosition2.y
-                            )
-                            a_frame_line.position.z = (
-                                a_bone_constant_info.theConstantPosition2.z
-                            )
-                            a_frame_line.position.debug_text = "FRAME_CONST_POS2"
-                        if (
-                            bone_flag & SourceAniFrameAnim49.STUDIO_FRAME_CONST_ROT2
-                        ) > 0:
-                            a_frame_line.rotation = to_euler_angles(
-                                a_bone_constant_info.theConstantRotation2.quaternion
-                            )
-                            a_frame_line.rotation.debug_text = "FRAME_CONST_ROT2"
-
-                    if _is_populated(a_section_of_animation.theBoneFrameDataInfos):
-                        a_bone_frame_data_info = (
-                            a_section_of_animation.theBoneFrameDataInfos[
-                                section_frame_index
-                            ][bone_index]
-                        )
-                        if (
-                            bone_flag & SourceAniFrameAnim49.STUDIO_FRAME_ANIMROT
-                        ) > 0:
-                            a_frame_line.rotation = to_euler_angles(
-                                a_bone_frame_data_info.theAnimRotation.quaternion
-                            )
-                            a_frame_line.rotation.debug_text = "ANIMROT"
-                        if (
-                            bone_flag & SourceAniFrameAnim49.STUDIO_FRAME_ANIMPOS
-                        ) > 0:
-                            a_frame_line.position.x = (
-                                a_bone_frame_data_info.theAnimPosition.x
-                            )
-                            a_frame_line.position.y = (
-                                a_bone_frame_data_info.theAnimPosition.y
-                            )
-                            a_frame_line.position.z = (
-                                a_bone_frame_data_info.theAnimPosition.z
-                            )
-                            a_frame_line.position.debug_text = "ANIMPOS"
-                        if (
-                            bone_flag & SourceAniFrameAnim49.STUDIO_FRAME_FULLANIMPOS
-                        ) > 0:
-                            a_frame_line.position.x = (
-                                a_bone_frame_data_info.theFullAnimPosition.x
-                            )
-                            a_frame_line.position.y = (
-                                a_bone_frame_data_info.theFullAnimPosition.y
-                            )
-                            a_frame_line.position.z = (
-                                a_bone_frame_data_info.theFullAnimPosition.z
-                            )
-                            a_frame_line.position.debug_text = "FULLANIMPOS"
-                        # NOTE: (boneFlag And &H20) > 0 is tested by the VB but its
-                        #       body only assigns an unused debug local.
-                        if (
-                            bone_flag & SourceAniFrameAnim49.STUDIO_FRAME_ANIM_ROT2
-                        ) > 0:
-                            a_frame_line.rotation = to_euler_angles(
-                                a_bone_frame_data_info.theAnimRotationUnknown.quaternion
-                            )
-                            a_frame_line.rotation.debug_text = "FRAME_ANIM_ROT2"
+            if corrective:
+                the_animation_frame_lines = subtract_base_frame_lines
             else:
                 the_animation_frame_lines = calc_animation(
-                    mdl_file_data,
-                    a_sequence_desc,
-                    an_animation_desc,
-                    frame_index,
-                    only_write_corrective_animation_root_bones,
+                    mdl_file_data, a_sequence_desc, an_animation_desc, frame_index
                 )
-
-            if subtract_base_frame_lines:
+            if subtract_base_frame_lines and not corrective:
                 add_subtract_base_pose(
                     the_animation_frame_lines,
                     subtract_base_frame_lines,
@@ -927,11 +802,6 @@ def write_skeleton_section_for_animation(
                     adjusted_rotation,
                     this_is_for_first_sequence,
                 )
-
-                if only_write_corrective_animation_root_bones:
-                    position.x = 0
-                    position.y = 0
-                    position.z = 0
 
                 line = "    "
                 line += fmt_int(bone_index)

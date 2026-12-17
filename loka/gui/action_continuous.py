@@ -5,7 +5,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QWidget
 from qfluentwidgets import BodyLabel, CaptionLabel, ComboBox, PushButton, DoubleSpinBox
 
-from ..i18n import tr, display_text
+from .translations import UiTranslations
+from ..i18n import tr, tr_noop
 from ..fps_values import fps_text
 from .action_dialogs import ActionFormDialog
 
@@ -36,7 +37,7 @@ def _sequence_option(page, index, sequence):
 class ContinuousSelectionDialog(ActionFormDialog):
     def __init__(self, page):
         from ..action_playback import is_idle_sequence, is_shove_sequence
-        super().__init__('分层动作预览', page, confirm_text='开始预览', width=900)
+        super().__init__(tr_noop('分层动作预览'), page, confirm_text=tr_noop('开始预览'), width=900)
         note = BodyLabel(tr('主序列仅选 idle；叠加层 0 自由选择，叠加层 1 仅选推击。每条轨道最多 3 个动作，可重复选择。'), self.widget)
         note.setWordWrap(True)
         self.viewLayout.addWidget(note)
@@ -121,13 +122,14 @@ class ContinuousSelectionDialog(ActionFormDialog):
 
 class ContinuousPreview:
     def __init__(self, page, sequence_layout, layout):
+        self._ui = UiTranslations()
         self.page = page
         self.playback = None
         self.tracks = ((), (), ())
         self._names = self._sources = self._rates = ((), (), ())
         self.delays = (0., 0.)
         self._slider_scale = 1000.
-        self.button = PushButton(tr('分层动作预览…'), page.sequence_controls)
+        self.button = self._ui.widget(PushButton, tr_noop('分层动作预览…'), page.sequence_controls)
         sequence_layout.addWidget(self.button, 0, 4)
         self.controls = QWidget(page)
         row = QHBoxLayout(self.controls)
@@ -135,8 +137,8 @@ class ContinuousPreview:
         self.caption = CaptionLabel('', self.controls)
         self.caption.setWordWrap(True)
         row.addWidget(self.caption, 1)
-        self.edit_button = PushButton(tr('重新选择'), self.controls)
-        self.exit_button = PushButton(tr('退出连续预览'), self.controls)
+        self.edit_button = self._ui.widget(PushButton, tr_noop('重新选择'), self.controls)
+        self.exit_button = self._ui.widget(PushButton, tr_noop('退出连续预览'), self.controls)
         row.addWidget(self.edit_button)
         row.addWidget(self.exit_button)
         layout.addWidget(self.controls)
@@ -161,7 +163,7 @@ class ContinuousPreview:
                 try:
                     self.start(*box.selected_tracks, layer_delays=box.layer_delays)
                 except (ValueError, IndexError) as error:
-                    p._viewport_warning(tr('连续预览无法启动：{error}', error=display_text(str(error))))
+                    p._viewport_warning(tr('连续预览无法启动：{error}', error=str(error)))
         finally:
             box.deleteLater()
 
@@ -208,10 +210,20 @@ class ContinuousPreview:
         p.sequence_controls.hide()
         self.controls.show()
         p.comparison.hide()
+        self._refresh_caption()
+        p._refresh_frame()
+
+    def retranslate_ui(self):
+        self._ui.refresh()
+        if self.active:
+            self._official_caption = self.page.official_label.text()
+            self._refresh_caption()
+
+    def _refresh_caption(self):
+        p = self.page
         p.official_label.setText(tr('原版 V 模（连续预览期间保持静止）'))
         self.caption.setText('\n'.join(f'{label}: '+(' → '.join(names) if names else tr('不播放'))
             for label, names in zip(('m_nSequence', '[0]', '[1]'), self._names)))
-        p._refresh_frame()
 
     def exit(self, _checked=False, *, refresh=True):
         if not self.active:
@@ -274,7 +286,7 @@ class ContinuousPreview:
                     semantic_indexes=self.tracks)
             except (ValueError, IndexError, AttributeError) as error:
                 self.exit(refresh=False)
-                p._viewport_warning(tr('连续预览无法启动：{error}', error=display_text(str(error))))
+                p._viewport_warning(tr('连续预览无法启动：{error}', error=str(error)))
                 p._update_controls()
                 return
         state = self.state()
@@ -300,7 +312,7 @@ class ContinuousPreview:
                 p.viewport._report(message)
         except (ValueError, IndexError) as error:
             p.pause()
-            p._viewport_warning(tr('连续预览求值失败：{error}', error=display_text(str(error))))
+            p._viewport_warning(tr('连续预览求值失败：{error}', error=str(error)))
         p._update_controls()
 
     def update_controls(self, available):

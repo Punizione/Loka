@@ -7,6 +7,7 @@ import math
 import re
 from pathlib import Path
 from typing import Iterable
+from .i18n import tr
 from .weapon_ads import is_ads_or_mixed_activity
 from .fps_values import round_fps, scaled_fps
 
@@ -42,7 +43,7 @@ def _profiles():
 
 def get_profile(id: str) -> WeaponProfile:
     try:return _profiles()[id]
-    except KeyError as error:raise ValueError(f'没有官方序列配置: {id}') from error
+    except KeyError as error:raise ValueError(tr('没有官方序列配置: {0}', id)) from error
 
 
 @dataclass(frozen=True)
@@ -152,7 +153,7 @@ def _helper_idle_motion(source,slot):
     named=[i for i in candidates if re.search(r'(?:^|[/_.\\])idle(?:$|[_.\\0-9])',references[i].name.lower().lstrip('@'))]
     index=(named or candidates)[0];animation=references[index]
     if animation.frame_count<1 or not math.isfinite(animation.fps) or animation.fps<=0:
-        raise ValueError('idle 来源动画帧数/FPS 无效: '+animation.name)
+        raise ValueError(tr('idle 来源动画帧数/FPS 无效: {0}', animation.name))
     return replace(source,frame_count=animation.frame_count,fps=animation.fps,loop=slot.loop),index
 
 
@@ -167,7 +168,7 @@ def _misassigned_idle_raw(source, profile):
 
 
 def _idle_raw_correction_warnings(sources, profile):
-    return [f'修正官方无 Activity 的原始 idle {s.name}: 移除误加的 {s.activity}。'
+    return [tr('修正官方无 Activity 的原始 idle {0}: 移除误加的 {1}。', s.name, s.activity)
             for s in sources if _misassigned_idle_raw(s, profile) is not None]
 
 
@@ -244,7 +245,7 @@ def target_timing_slot(profile,slot):
 
 def _static_timing_warning(source,slot):
     if source and source.frame_count==1 and not source.loop and slot.end_frame and slot.end_frame>0 and slot.fps and not slot.flexible and slot.semantic!='look_poses':
-        return f'{slot.name} 来源 {source.name} 为单帧，无法用 FPS 表示目标时长；保留单帧和原 FPS。'
+        return tr('{0} 来源 {1} 为单帧，无法用 FPS 表示目标时长；保留单帧和原 FPS。', slot.name, source.name)
     return None
 
 
@@ -257,7 +258,7 @@ def _timer_slot(slot,profile):
 
 def plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id: str, *, keep_ads=True, fps_match=False, exclude_inspect_fps=False, reload_loop_count=1, melee_attack_fps_preserve=False, melee_reload_fps_preserve=False) -> SequencePlan:
     if type(reload_loop_count) is not int or reload_loop_count<0:
-        raise ValueError('换弹 Loop 次数必须为非负整数')
+        raise ValueError(tr('换弹 Loop 次数必须为非负整数'))
     sources=tuple(sources)
     plan=_plan_sequences(sources,source_id,target_id,keep_ads=keep_ads)
     from .weapon_reload import compose_reload_plan
@@ -272,6 +273,8 @@ def plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id:
     indexes={s.name.lower():i for i,s in enumerate(sources)}
     rows=[];warnings=list(plan.warnings);preserved=list(plan.fps_preserved)
     for row in plan.sequences:
+        if row.official_index is None and not row.activity and not row.inferred_source_activity:
+            rows.append(replace(row,fps=round_fps(row.fps)));continue
         slot=target_profile.slots[row.official_index] if row.official_index is not None else None
         source=row.source
         semantic=(slot.semantic if slot else _ACTIONS.get(
@@ -294,9 +297,9 @@ def plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id:
         if row.reload_parts or not fps_match or (not shotgun_loop and 'LAYER' not in row.activity.upper()):
             rows.append(replace(row,fps=round_fps(row.fps)));continue
         reason=None
-        if source is None:reason='占位动作'
-        elif source.loop and not shotgun_loop:reason='循环动作'
-        elif source.frame_count<=1:reason='单帧动作'
+        if source is None:reason=tr('占位动作')
+        elif source.loop and not shotgun_loop:reason=tr('循环动作')
+        elif source.frame_count<=1:reason=tr('单帧动作')
         else:
             timing_source=source
             activity=row.activity
@@ -313,13 +316,13 @@ def plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id:
                 target_profile,0,timer_fraction)
             source_time=timer_fraction(source_slot,source_profile)
             target_time=timer_fraction(target_slot,target_profile)
-            if source_time is None:reason='缺少可靠的源官方计时基准'
-            elif target_time is None:reason='缺少可靠的目标官方计时基准'
+            if source_time is None:reason=tr('缺少可靠的源官方计时基准')
+            elif target_time is None:reason=tr('缺少可靠的目标官方计时基准')
             else:
                 scale=source_time/target_time
                 ratio=(scale.numerator,scale.denominator)
                 row=replace(row,fps=scaled_fps(source.fps,*ratio),fps_scale=float(scale),fps_scale_ratio=ratio)
-        if reason:warnings.append(f'FPS匹配 {row.name}: {reason}，回退原换算规则。')
+        if reason:warnings.append(tr('FPS匹配 {0}: {1}，回退原换算规则。', row.name, reason))
         rows.append(replace(row,fps=round_fps(row.fps)))
     return replace(plan,sequences=tuple(rows),warnings=tuple(warnings),fps_preserved=tuple(preserved))
 
@@ -379,6 +382,39 @@ def _slot_duration_fraction(slot,_profile):
     return duration if math.isfinite(float(duration)) and duration>0 else None
 
 
+def _unofficial_blank_indices(sources,source_profile):
+    # A referenced helper can be inserted inside the official prefix. Known
+    # official names there still use positional inference.
+    referenced={name.lower() for s in sources for name in s.dependencies}
+    official_names={slot.name.lower() for slot in source_profile.slots}
+    helpers={i for i,s in enumerate(sources) if not s.activity and s.name.lower() in referenced
+             and s.name.lower() not in official_names}
+    return helpers|{i for i,s in enumerate(sources) if not s.activity and i>=len(source_profile.slots)}
+
+
+def _reserve_sequence_name(original,reserved):
+    name=original;counter=1
+    while name.lower() in reserved:
+        name=f'{original}_variant_{counter}';counter+=1
+    reserved.add(name.lower())
+    return name
+
+
+def _full_sources(rows):
+    return [row.source for row in rows if row.source is not None
+            and not row.reference_only and not row.idle_fallback]
+
+
+def _append_unofficial_blank(rows,sources,unofficial_blank,reserved):
+    represented={s.name.lower() for s in _full_sources(rows)}
+    for i in sorted(unofficial_blank):
+        source=sources[i]
+        if source.name.lower() in represented:continue
+        name=_reserve_sequence_name(source.name,reserved)
+        represented.add(source.name.lower())
+        rows.append(PlannedSequence(name,'',source,source.fps,None,False,None,None,False))
+
+
 def _retain_sequence_dependencies(rows, sources, warnings, *, excluded=()):
     """Retain symbols reached from full surviving sequences in either planner.
 
@@ -388,36 +424,29 @@ def _retain_sequence_dependencies(rows, sources, warnings, *, excluded=()):
     rows=list(rows);sources=tuple(sources);warnings=list(warnings)
     blocked=set(excluded)
     available={source.name.lower():i for i,source in reversed(tuple(enumerate(sources)))}
-    full=[row.source for row in rows if row.source is not None
-          and not row.reference_only and not row.idle_fallback]
-    represented={source.name.lower() for source in full}
+    pending=_full_sources(rows)
+    represented={source.name.lower() for source in pending}
     reserved={row.name.lower() for row in rows}
-    pending=list(full);visited=set();retained=set()
+    visited=set()
     while pending:
         source=pending.pop();key=source.name.lower()
         if key in visited:continue
         visited.add(key)
         for dependency in source.dependencies:
             index=available.get(dependency.lower())
-            if index is None:raise ValueError(f'sequence {source.name} 引用了不存在的 sequence: {dependency}')
+            if index is None:raise ValueError(tr('sequence {0} 引用了不存在的 sequence: {1}', source.name, dependency))
             if index in blocked:continue
             child=sources[index];pending.append(child)
             if child.name.lower() in represented:continue
             if not child.name or any(c in child.name for c in '\r\n\x00"'):
-                raise ValueError(f'无效的依赖 sequence 名称: {child.name!r}')
+                raise ValueError(tr('无效的依赖 sequence 名称: {0}', repr(child.name)))
             if child.frame_count<1 or not math.isfinite(child.fps) or child.fps<=0:
-                raise ValueError(f'sequence 帧数/FPS 无效: {child.name}')
-            name=child.name
-            if name.lower() in reserved:
-                stem=name+'_variant';n=1
-                while f'{stem}_{n}'.lower() in reserved:n+=1
-                name=f'{stem}_{n}'
-            reserved.add(name.lower());represented.add(child.name.lower());retained.add(index)
+                raise ValueError(tr('sequence 帧数/FPS 无效: {0}', child.name))
+            name=_reserve_sequence_name(child.name,reserved)
+            represented.add(child.name.lower())
             rows.append(PlannedSequence(name,child.activity,child,child.fps,None,False,None,
                                         source_layer=False))
-    removed_warnings={f'排除无 Activity 的非官方 sequence（来源序号 {i}）: {sources[i].name}'
-                      for i in retained}
-    return rows,[notice for notice in warnings if notice not in removed_warnings]
+    return rows,warnings
 
 
 def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id: str, *, keep_ads=True) -> SequencePlan:
@@ -427,27 +456,21 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
         if target_id in MELEE_IDS:
             from .weapon_melee_sequences import plan_melee_sequences
             return plan_melee_sequences(sources,source_profile,target,keep_ads=keep_ads)
-        if target_id in SHOTGUN_IDS:raise ValueError('近战武器不能转为霰弹枪')
+        if target_id in SHOTGUN_IDS:raise ValueError(tr('近战武器不能转为霰弹枪'))
     elif target_id in MELEE_IDS:
-        raise ValueError('枪械武器不能转为近战武器')
+        raise ValueError(tr('枪械武器不能转为近战武器'))
     sources=tuple(sources)
-    referenced={name.lower() for s in sources for name in s.dependencies}
-    official_names={slot.name.lower() for slot in source_profile.slots}
-    # Explicitly referenced, Activity-free author symbols are helpers even when
-    # inserted among official slots. Known official names keep positional inference.
-    helpers={i for i,s in enumerate(sources) if not s.activity and s.name.lower() in referenced
-             and s.name.lower() not in official_names}
-    excluded=helpers|{i for i,s in enumerate(sources) if not s.activity and i>=len(source_profile.slots)}
+    unofficial_blank=_unofficial_blank_indices(sources,source_profile)
     ads_excluded={i for i,s in enumerate(sources) if not keep_ads and is_ads_or_mixed_activity(s.activity)}
     names=set()
     for i,s in enumerate(sources):
-        if i in excluded or i in ads_excluded:continue
+        if i in ads_excluded:continue
         if not s.name or any(c in s.name for c in '\r\n\x00"') or s.name.lower() in names:
-            raise ValueError(f'无效或重复的 sequence 名称: {s.name!r}')
+            raise ValueError(tr('无效或重复的 sequence 名称: {0}', repr(s.name)))
         if s.frame_count<1 or not math.isfinite(s.fps) or s.fps<=0:
-            raise ValueError(f'sequence 帧数/FPS 无效: {s.name}')
+            raise ValueError(tr('sequence 帧数/FPS 无效: {0}', s.name))
         names.add(s.name.lower())
-    classified=[('',False,True) if i in helpers else _classify(s,source_profile,i)
+    classified=[('',False,True) if i in unofficial_blank else _classify(s,source_profile,i)
                 for i,s in enumerate(sources)]
     dual_to_other=source_id=='dual_pistol' and target_id!='dual_pistol'
     if dual_to_other:
@@ -456,29 +479,27 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
         timers={slot.name.lower():(slot.semantic,slot.layer,slot.unused) for slot in source_profile.slots
                 if slot.semantic in ('fire_last','fire_last_left') and not slot.activity}
         for i,source in enumerate(sources):
+            if i in unofficial_blank:continue
             action,layer,unused=classified[i]
             if not source.activity:classified[i]=timers.get(source.name.lower(),classified[i])
             elif action in ('fire_last','fire_last_left'):classified[i]=(action,True,unused)
     used=set();result=[];missing=[]
-    warnings=[f'排除无 Activity 的非官方 sequence（来源序号 {i}）: {sources[i].name}'
-              for i in sorted(excluded)]
-    warnings.extend(_idle_raw_correction_warnings(sources,source_profile))
+    warnings=_idle_raw_correction_warnings(sources,source_profile)
     official_sources={i for i,s in enumerate(sources) if
         (not s.activity and i<len(source_profile.slots))
         or _misassigned_idle_raw(s,source_profile) is not None or any(
             p.name.lower()==s.name.lower() and p.activity.upper()==s.activity.upper()
             for p in source_profile.slots)}
+    ordinary_sources={i for i,source in enumerate(sources) if i not in unofficial_blank
+                      and i not in ads_excluded and not _extra_activity(source.activity)}
     def common_motion(action,prefer_layer):
         for layer in (prefer_layer,not prefer_layer):
-            candidates=[i for i,(a,l,u) in enumerate(classified) if i not in excluded
-                        and i not in ads_excluded and a==action and l==layer and not u
-                        and not _extra_activity(sources[i].activity)]
+            candidates=[i for i,(a,l,u) in enumerate(classified) if i in ordinary_sources
+                        and a==action and l==layer and not u]
             if candidates:
                 return next((i for i in candidates if i in official_sources),candidates[0])
         return None
     melee_map=None;melee_helpers=None
-    ordinary_sources={i for i,source in enumerate(sources) if i not in excluded
-                      and i not in ads_excluded and not _extra_activity(source.activity)}
     if source_id in MELEE_IDS:
         from . import weapon_melee_to_firearm as melee_helpers
         melee_map=melee_helpers.build_map(sources,source_profile,eligible=ordinary_sources)
@@ -514,9 +535,9 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
                 if borrowed is not None:
                     chosen=idle;source=borrowed;reference_only=True
                     reload_fallbacks.append(slot.name)
-                    warnings.append(f'{slot.name} 缺少近战 item_pick_loop，改用 idle 动作引用 {borrowed.name}。')
+                    warnings.append(tr('{0} 缺少近战 item_pick_loop，改用 idle 动作引用 {1}。', slot.name, borrowed.name))
                 else:
-                    warnings.append(f'{slot.name} 缺少近战 item_pick_loop 且没有可借用的 idle 动画引用，换弹槽无法填充。')
+                    warnings.append(tr('{0} 缺少近战 item_pick_loop 且没有可借用的 idle 动画引用，换弹槽无法填充。', slot.name))
         reuse_action=('fire' if slot.semantic in ('fire','fire_left','fire_last','fire_last_left')
                       else 'idle' if slot.name in ('dry_right_idle','dry_right_idle_layer') else None) if dual_reuse else None
         # Missing pistol specials share one physical ordinary motion across the
@@ -541,11 +562,9 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
             actions=[slot.semantic]
             if slot.semantic in fallback:actions.append(fallback[slot.semantic])
             for action in actions:
-                candidates=[i for i,(a,l,u) in enumerate(classified) if i not in ads_excluded and a==action and l==slot.layer and not u
-                            and not _extra_activity(sources[i].activity)]
+                candidates=[i for i,(a,l,u) in enumerate(classified) if i in ordinary_sources and a==action and l==slot.layer and not u]
                 if not candidates and slot.semantic not in _IDLE_HELPER_ACTIONS:
-                    candidates=[i for i,(a,l,u) in enumerate(classified) if i not in ads_excluded and a==action and not u
-                                and not _extra_activity(sources[i].activity)]
+                    candidates=[i for i,(a,l,u) in enumerate(classified) if i in ordinary_sources and a==action and not u]
                 if candidates:
                     core=[i for i in candidates if i in official_sources]
                     pool=core or candidates
@@ -558,12 +577,12 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
         if (source is None and melee_map is not None and not slot.unused
                 and slot.semantic in ('melee','melee_layer') and melee_map.fire_timer is not None):
             chosen=melee_map.fire_timer;source=sources[chosen]
-            warnings.append(f'{slot.name} 缺少近战推击来源，复用击打组 {source.name}。')
+            warnings.append(tr('{0} 缺少近战推击来源，复用击打组 {1}。', slot.name, source.name))
         if source is None and not slot.unused and slot.semantic in _IDLE_HELPER_ACTIONS:
             chosen=reused['idle']
             source,reference_index=_helper_idle_motion(sources[chosen] if chosen is not None else None,slot)
             idle_fallback=source is not None
-            if idle_fallback:warnings.append(f'{slot.name} 缺少辅助动作，复用 {source.name} 的 idle 动画引用 {reference_index}。')
+            if idle_fallback:warnings.append(tr('{0} 缺少辅助动作，复用 {1} 的 idle 动画引用 {2}。', slot.name, source.name, reference_index))
         if source is None and not slot.unused and slot.semantic not in ('look_poses','idle_raw'):
             missing.append(slot.name)
         fps,numframes=_timing(source,target_timing_slot(target,slot) if source is not None else slot)
@@ -575,7 +594,7 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
             if chosen in (melee_map.fire_playback,melee_map.fire_timer):
                 fps=round_fps(source.fps);numframes=None;playback_preserve=True
             else:
-                warnings.append(f'{slot.name} 播放层来源 {source.name} 无法保留原 FPS，回退计时层 FPS。')
+                warnings.append(tr('{0} 播放层来源 {1} 无法保留原 FPS，回退计时层 FPS。', slot.name, source.name))
         inferred=source_profile.slots[chosen].activity if source is not None and not source.activity and chosen<len(source_profile.slots) else None
         activity=slot.activity
         result.append(PlannedSequence(slot.name,activity,source,fps,numframes,
@@ -601,12 +620,7 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
         fps,numframes=_timing(s,replace(compatible,hidden=False)) if compatible else (s.fps,None)
         static_notice=_static_timing_warning(s,compatible) if compatible else None
         if static_notice:warnings.append(static_notice)
-        name=s.name
-        if name.lower() in reserved:
-            stem=name+'_variant';n=1
-            while f'{stem}_{n}'.lower() in reserved:n+=1
-            name=f'{stem}_{n}'
-        reserved.add(name.lower())
+        name=_reserve_sequence_name(s.name,reserved)
         if not alternative:
             activity=compatible.activity if s.activity and compatible and not _extra_activity(s.activity) else s.activity
         if melee_map is not None and not alternative and s.activity and not _extra_activity(s.activity):
@@ -624,7 +638,7 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
         inferred=source_profile.slots[i].activity if not s.activity and i<len(source_profile.slots) else None
         result.append(PlannedSequence(name,activity,
                                      s,fps,numframes,False,None,inferred,layer))
-        if not compatible and not s.loop:warnings.append(f'额外动作 {s.name} 没有目标官方时间基准，保留原 FPS。')
+        if not compatible and not s.loop:warnings.append(tr('额外动作 {0} 没有目标官方时间基准，保留原 FPS。', s.name))
     if keep_ads and pistol_target:
         # Only authored ADS roots donate motion, within their own Activity domain.
         # Append after every authored alternative so neither native slots nor
@@ -659,6 +673,7 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
         # Melee ADS roots carry HIT*/SHOOT/SECONDARY suffixes a firearm never uses;
         # their motion is remapped onto the firearm ADS activities.
         result=list(melee_helpers.remap_ads_rows(result,target,reserved,warnings))
+    _append_unofficial_blank(result,sources,unofficial_blank,reserved)
     result,warnings=_retain_sequence_dependencies(result,sources,warnings,
                                                   excluded=ads_excluded|fire_excluded)
     preserved=tuple((row.name,row.source.name,round_fps(row.fps)) for row in result
@@ -674,16 +689,16 @@ def _plan_sequences(sources: Iterable[SourceSequence], source_id: str, target_id
 
 def validate_sequence_layout(sequences, target_id: str) -> list[str]:
     slots=get_profile(target_id).slots;sequences=tuple(sequences);issues=[]
-    if len(sequences)<len(slots):issues.append('缺少官方 sequence 槽位')
+    if len(sequences)<len(slots):issues.append(tr('缺少官方 sequence 槽位'))
     for expected,actual in zip(slots,sequences):
         if expected.name!=actual.name or expected.activity!=actual.activity:
-            issues.append(f'第 {expected.index} 个 sequence 应为 {expected.name} / {expected.activity}')
+            issues.append(tr('第 {0} 个 sequence 应为 {1} / {2}', expected.index, expected.name, expected.activity))
     seen=set()
     for i,s in enumerate(sequences):
-        if not math.isfinite(s.fps) or s.fps<=0:issues.append(f'sequence FPS 无效: {s.name}')
-        if any(c in s.name for c in '\r\n\x00"'):issues.append(f'sequence 名称无效: {s.name!r}')
-        if s.name.lower() in seen:issues.append(f'sequence 名称重复: {s.name}')
+        if not math.isfinite(s.fps) or s.fps<=0:issues.append(tr('sequence FPS 无效: {0}', s.name))
+        if any(c in s.name for c in '\r\n\x00"'):issues.append(tr('sequence 名称无效: {0}', repr(s.name)))
+        if s.name.lower() in seen:issues.append(tr('sequence 名称重复: {0}', s.name))
         seen.add(s.name.lower())
         if i>=len(slots) and s.name.lower() in {p.name.lower() for p in slots}:
-            issues.append(f'随机动作与官方名称冲突: {s.name}')
+            issues.append(tr('随机动作与官方名称冲突: {0}', s.name))
     return issues

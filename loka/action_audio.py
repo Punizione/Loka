@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import struct
 
+from .i18n import tr
 from .action_materials import _case_path, _game_roots, _validate_resolved_target
 from .material_text import encoding, material_pairs
 from .vpk import safe_archive_path
@@ -68,7 +69,7 @@ class WaveClip:
     def from_bytes(cls, raw, source):
         from .wav_normalize import _prepare_wave
         if len(raw) > MAX_WAVE_BYTES:
-            raise ValueError('音频超过预览大小限制')
+            raise ValueError(tr('音频超过预览大小限制'))
         raw, parsed, _ = _prepare_wave(raw)
         fmt = None
         position = 12
@@ -76,13 +77,13 @@ class WaveClip:
             kind = raw[position:position+4]
             size = struct.unpack_from('<I', raw, position+4)[0]
             if position+8+size > len(raw):
-                raise ValueError('音频数据不完整')
+                raise ValueError(tr('音频数据不完整'))
             if kind == b'fmt ':
                 fmt = raw[position+8:position+8+size]
                 break
             position += 8+size+(size & 1)
         if fmt is None or len(fmt) < 16:
-            raise ValueError('音频缺少格式信息')
+            raise ValueError(tr('音频缺少格式信息'))
         _, channels, rate, _, _, _, samples, _ = parsed
         bits = struct.unpack_from('<H', fmt, 14)[0]
         # WAVEFORMATEX includes cbSize; plain PCM fmt usually has only 16 bytes.
@@ -112,7 +113,7 @@ class _Layer:
             target = _case_path(self.path, key, exclude_addons=self.official)
             if target is not None:
                 if target.stat().st_size > limit:
-                    raise ValueError('音频资源超过大小限制: '+key)
+                    raise ValueError(tr('音频资源超过大小限制: {0}', key))
                 return target.read_bytes()
         return None
 
@@ -132,7 +133,7 @@ class _Layer:
                             if path.suffix.lower()=='.txt' and path.resolve().is_relative_to(self.path):
                                 names.add(path.relative_to(self.path).as_posix().lower())
                             if len(names) > 4096:
-                                raise ValueError('音频脚本数量超过预览限制')
+                                raise ValueError(tr('音频脚本数量超过预览限制'))
         if self.official:
             names = {key for key in names if 'sound' in key.rsplit('/', 1)[-1]}
         return sorted(names)
@@ -152,7 +153,7 @@ class SoundResolver:
 
     def _check(self):
         if self.cancelled and self.cancelled():
-            raise InterruptedError('音效载入已取消')
+            raise InterruptedError(tr('音效载入已取消'))
 
     def _layer_scripts(self,layer):
         if layer in self._scripts:
@@ -226,11 +227,11 @@ class SoundResolver:
                         if raw is None:
                             continue
                         if self._bytes+len(raw) > MAX_BANK_BYTES:
-                            raise ValueError('音效缓存超过预览大小限制')
+                            raise ValueError(tr('音效缓存超过预览大小限制'))
                         clip = WaveClip.from_bytes(raw, str(layer.path)+'/'+key)
                         self._bytes += len(raw)
                     except (OSError, ValueError) as error:
-                        self.notes.append(f'{key}: {error}')
+                        self.notes.append(tr('{0}: {1}', key, error))
                     # An existing but unsupported/corrupt replacement must not
                     # silently substitute the lower-priority game's sound.
                     break
@@ -279,11 +280,11 @@ def load_sound_bank(session, previews, *, cancelled=None):
                 if folder.is_dir():
                     candidates.extend(sorted(p for p in folder.glob('*_L4N音频') if p.is_dir())[:64])
             for path in dict.fromkeys(p for p in candidates if p.is_dir()):
-                if cancelled and cancelled():raise InterruptedError('音效载入已取消')
+                if cancelled and cancelled():raise InterruptedError(tr('音效载入已取消'))
                 try:
                     if _matching_l4n(path, identifiers):sidecars.append(path)
                 except (OSError, ValueError) as error:
-                    notes.append(f'{path.name}: {error}')
+                    notes.append(tr('{0}: {1}', path.name, error))
         resolver = SoundResolver(local, tuple(p for p in sidecars if p.is_dir()),
                                  session.options.game_path, cancelled=cancelled,
                                  requested_names={cue.name for values in model_cues.values() for cue in values

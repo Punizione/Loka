@@ -11,13 +11,13 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Optional
 
 from .core.bodygroup_events import BodygroupOverview, collect_bodygroup_overviews
 from .core.constants import STUDIO_DELTA, STUDIO_LOOPING
 from .core.mdl_data import SourceMdlFileData49
-from .core.mdl_file import SourceMdlFile49
-from .core.reader import BinaryReader
+from .core.mdl_file import read_mdl_headers
 from .core.subtract_correction import find_idle_candidates
 
 __all__ = ["MdlAnimationItem", "MdlOverview", "read_mdl_overview"]
@@ -78,10 +78,8 @@ def read_mdl_overview(mdl_path: str) -> MdlOverview:
 
     data = SourceMdlFileData49()
     try:
-        reader = BinaryReader.from_file(mdl_path)
-        mdl_file = SourceMdlFile49(reader, data)
-        mdl_file.read_mdl_header00("MDL File Header 00")
-        mdl_file.read_mdl_header01("MDL File Header 01")
+        mdl_file = read_mdl_headers(Path(mdl_path).read_bytes(), data, path=mdl_path)
+        overview.version = data.version
         if data.localAnimationCount > 0:
             try:
                 mdl_file.read_local_animation_descs()
@@ -129,15 +127,14 @@ def read_mdl_overview(mdl_path: str) -> MdlOverview:
                 except (IndexError, TypeError):
                     continue
 
-    candidate_ids={id(a) for a in find_idle_candidates(data,
-        [a for a in animation_descs if id(a) in subtract_names])}
+    candidates = find_idle_candidates(data, [a for a in animation_descs if id(a) in subtract_names])
+    candidate_ids = {id(a) for a in candidates}
     for an_animation_desc in data.theAnimationDescs or []:
         name = an_animation_desc.theName or ""
-        is_implied = name == "" or name[0] == "@"
         is_delta = (an_animation_desc.flags & STUDIO_DELTA) != 0
         overview.items.append(
             MdlAnimationItem(
-                name=name if name else "(implied)",
+                name=candidates.symbols[id(an_animation_desc)] if not name or id(an_animation_desc) in candidate_ids else name,
                 kind="animation",
                 is_loop=(an_animation_desc.flags & STUDIO_LOOPING) != 0,
                 is_delta=is_delta,

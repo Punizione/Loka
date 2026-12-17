@@ -22,6 +22,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from ..i18n import tr, tr_noop
 from .naming import get_file_name, get_file_name_without_extension
 
 __all__ = [
@@ -78,13 +79,13 @@ _MIXED_SUPPLEMENT_ACTIVITIES: dict[str, str] = {
 #: Headers for generated transition sequences.
 _MIXED_SUPPLEMENT_COMMENTS: dict[str, tuple[str, ...]] = {
     "ads_mixed_lowered_to_mixed_idle": (
-        "// MIXED transition",
+        tr_noop("// MIXED transition"),
     ),
     "mixed_lowered_to_next": (
-        "// MIXED transition",
+        tr_noop("// MIXED transition"),
     ),
     "idle_to_mixed_idle": (
-        "// MIXED transition",
+        tr_noop("// MIXED transition"),
     ),
 }
 
@@ -215,22 +216,22 @@ def apply_bodygroup_event_setup(mdl_file_data: Any, options: Any) -> list[str]:
     }
     if len(distinct_names) < 3:
         warnings.append(
-            "BodyGroup 兼容: 模型的 bodygroup 数量少于 3 个，未添加 mixed 事件。"
+            tr("BodyGroup 兼容: 模型的 bodygroup 数量少于 3 个，未添加 mixed 事件。")
         )
         return warnings
 
     overviews = collect_bodygroup_overviews(mdl_file_data)
     if not overviews:
         warnings.append(
-            "BodyGroup 兼容: 没有找到包含 mixed_ 开头 SMD 的 bodygroup，未添加事件。"
+            tr("BodyGroup 兼容: 没有找到包含 mixed_ 开头 SMD 的 bodygroup，未添加事件。")
         )
         return warnings
 
     overview = overviews[0]
     if overview.mixed_count < 4:
         warnings.append(
-            f"BodyGroup 兼容: bodygroup \"{overview.name}\" 只有 {overview.mixed_count} 个 "
-            "mixed_ 开头的条目（一般最少 4 个），仍继续执行。"
+            tr('BodyGroup 兼容: bodygroup "{0}" 只有 {1} 个 mixed_ 开头的条目（一般最少 4 个），仍继续执行。',
+               overview.name, overview.mixed_count)
         )
 
     user_map = getattr(options, "bodygroup_event_map", None) or {}
@@ -242,20 +243,19 @@ def apply_bodygroup_event_setup(mdl_file_data: Any, options: Any) -> list[str]:
         if smd_index is None:
             if chosen:
                 warnings.append(
-                    f"BodyGroup 兼容: 活动 {activity} 手动选择的 \"{chosen}\" 不在 "
-                    f"bodygroup \"{overview.name}\" 中，未添加事件。"
+                    tr('BodyGroup 兼容: 活动 {0} 手动选择的 "{1}" 不在 bodygroup "{2}" 中，未添加事件。',
+                       activity, chosen, overview.name)
                 )
             else:
                 warnings.append(
-                    f"BodyGroup 兼容: 活动 {activity} 无法自动匹配 "
-                    f"bodygroup \"{overview.name}\" 的条目，未添加事件。"
+                    tr('BodyGroup 兼容: 活动 {0} 无法自动匹配 bodygroup "{1}" 的条目，未添加事件。', activity, overview.name)
                 )
             continue
 
         matched = sequences_by_activity.get(activity, [])
         if not matched:
             warnings.append(
-                f"BodyGroup 兼容: 没有找到活动为 {activity} 的 $sequence，未添加事件。"
+                tr('BodyGroup 兼容: 没有找到活动为 {0} 的 $sequence，未添加事件。', activity)
             )
             continue
 
@@ -357,16 +357,15 @@ def append_mixed_transition_sequences(qc_text: str) -> tuple[str, list[str]]:
     if not has_primary:
         missing.append("ACT_PRIMARY_VM_MIXED_ON/OFF")
     if '"MIXED_ACT_PRIMARY_VM_IDLE"' in qc_text:
-        missing.append("MIXED_ACT_PRIMARY_VM_IDLE 已存在")
+        missing.append(tr("MIXED_ACT_PRIMARY_VM_IDLE 已存在"))
     if not has_vm:
         missing.append("ACT_VM_MIXED_ON/OFF")
     if '"MIXED_ACT_VM_IDLE"' in qc_text:
-        missing.append("MIXED_ACT_VM_IDLE 已存在")
+        missing.append(tr("MIXED_ACT_VM_IDLE 已存在"))
     if missing:
         notes.append(
-            "BodyGroup 兼容: 检测到 MIXED 活动但条件不完整（"
-            + "；".join(missing)
-            + "），未补充 MIXED 过渡序列。"
+            tr('BodyGroup 兼容: 检测到 MIXED 活动但条件不完整（{0}），未补充 MIXED 过渡序列。',
+               tr('；').join(missing))
         )
         return qc_text, notes
 
@@ -376,8 +375,8 @@ def append_mixed_transition_sequences(qc_text: str) -> tuple[str, list[str]]:
     match = _BG_EVENT_RE.search(mixed_block.group(0))
     if match is None:
         notes.append(
-            "BodyGroup 兼容: MIXED_ON 序列没有 AE_CL_BODYGROUP_SET_VALUE 事件，"
-            "未补充 MIXED 过渡序列。"
+            tr("BodyGroup 兼容: MIXED_ON 序列没有 AE_CL_BODYGROUP_SET_VALUE 事件，"
+               "未补充 MIXED 过渡序列。")
         )
         return qc_text, notes
     payload = match.group(1)  # e.g. "scope_transform 2"
@@ -396,34 +395,32 @@ def append_mixed_transition_sequences(qc_text: str) -> tuple[str, list[str]]:
         if idle_to_lowered is None:
             missing_sources.append("ACT_PRIMARY_VM_IDLE_TO_LOWERED")
         notes.append(
-            "BodyGroup 兼容: 没有找到活动为 "
-            + "、".join(missing_sources)
-            + " 的 $sequence，未补充 MIXED 过渡序列。"
+            tr('BodyGroup 兼容: 没有找到活动为 {0} 的 $sequence，未补充 MIXED 过渡序列。',
+               tr('、').join(missing_sources))
         )
         return qc_text, notes
 
     def source_label(block: re.Match[str]) -> str:
         smd_match = _SMD_RE.search(block.group(0))
         if smd_match is None:
-            return "现有过渡序列"
+            return tr("现有过渡序列")
         return get_file_name_without_extension(get_file_name(smd_match.group(1)))
 
     eol = "\r\n" if "\r\n" in qc_text else "\n"
 
     def build(name: str, source: re.Match[str]) -> str:
-        comment = _MIXED_SUPPLEMENT_COMMENTS[name][0]
+        comment = tr(_MIXED_SUPPLEMENT_COMMENTS[name][0])
         block = _clone_supplement_block(
             source.group(0), name, _MIXED_SUPPLEMENT_ACTIVITIES[name], payload
         )
-        return f"{comment}{eol}// 动作复用 {source_label(source)}，事件写 {value}{eol}{block}"
+        return eol.join((comment, tr('// 动作复用 {0}，事件写 {1}', source_label(source), value), block))
 
     insertion = eol.join(
         [
             "",
-            "// --- Necola mode B 补充序列（视觉回退收口） ---",
-            "// 目的：让 MIXED 态的回退路径命中主选活动，由事件写入正确 bodygroup 值"
-            f"（{value}），",
-            "// 消除回退过渡序列写错 bodygroup 的折衷。动作复用现有 SMD，仅换活动名与事件。",
+            tr("// --- MIXED 补充过渡序列 ---"),
+            tr('// 目的：让 MIXED 态的回退路径命中主选活动，由事件写入正确 bodygroup 值（{0}），', value),
+            tr("// 消除回退过渡序列写错 bodygroup 的折衷。动作复用现有 SMD，仅换活动名与事件。"),
             "",
             build("ads_mixed_lowered_to_mixed_idle", lowered_to_idle),
             "",
@@ -440,6 +437,6 @@ def append_mixed_transition_sequences(qc_text: str) -> tuple[str, list[str]]:
         new_text = qc_text + insertion
 
     notes.append(
-        "BodyGroup 兼容: 已补充 3 个 MIXED 过渡序列。"
+        tr("BodyGroup 兼容: 已补充 3 个 MIXED 过渡序列。")
     )
     return new_text, notes

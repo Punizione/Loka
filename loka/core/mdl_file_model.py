@@ -1479,15 +1479,18 @@ class SourceMdlFile49ModelMixin:
         ``studioHeader2Offset``-relative + the structure's own start offset.
         """
         data = self.theMdlFileData
-        if not (data.bodygroupPresetCount > 0 and data.bodygroupPresetOffset != 0):
+        reader = self.theInputFileReader
+        count = data.bodygroupPresetCount
+        offset = data.bodygroupPresetOffset
+        # The 256-byte studiohdr2_t precedes the table of three-int32 records.
+        if count <= 0 or offset < data.studioHeader2Offset + 256 or offset + count * 12 > reader.length:
             return
 
-        reader = self.theInputFileReader
         try:
-            reader.seek(data.bodygroupPresetOffset, SEEK_BEGIN)
+            reader.seek(offset, SEEK_BEGIN)
 
             data.theBodygroupPresets = []
-            for _ in range(data.bodygroupPresetCount):
+            for _ in range(count):
                 bodygroup_preset_input_file_stream_position = reader.position
                 a_bodygroup_preset = SourceMdlBodygroupPreset()
 

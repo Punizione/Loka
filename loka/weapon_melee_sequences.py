@@ -1,10 +1,12 @@
 """Melee slot policy: visible HIT attacks, paired timers and recorded reuse."""
 from dataclasses import dataclass,replace
 import math,random
+from .i18n import tr
 from .weapon_sequences import (PlannedSequence,SequencePlan,_timing,_extra_activity,_ACTIONS,
                                _misassigned_idle_raw,_idle_raw_correction_warnings)
 from .weapon_sequences import _static_timing_warning
 from .weapon_sequences import _IDLE_HELPER_ACTIONS,_helper_idle_motion,_retain_sequence_dependencies
+from .weapon_sequences import _unofficial_blank_indices,_append_unofficial_blank,_reserve_sequence_name
 from .weapon_ads import is_ads_or_mixed_activity
 
 _NORMAL_ATTACKS=frozenset(('attack','attack_center','attack_left','attack_right'))
@@ -67,21 +69,16 @@ def classify_melee(source,profile,index):
 
 def plan_melee_sequences(sources,source_profile,target_profile,*,keep_ads=True,rng=None):
     sources=tuple(sources);rng=rng or random.SystemRandom()
-    referenced={name.lower() for source in sources for name in source.dependencies}
-    official_names={slot.name.lower() for slot in source_profile.slots}
-    helpers={i for i,source in enumerate(sources) if not source.activity
-             and source.name.lower() in referenced and source.name.lower() not in official_names}
-    roles=[_Role('',False,True,False,False,i) if i in helpers else _role(s,source_profile,i)
+    unofficial_blank=_unofficial_blank_indices(sources,source_profile)
+    roles=[_Role('',False,True,False,False,i) if i in unofficial_blank else _role(s,source_profile,i)
            for i,s in enumerate(sources)]
     excluded={i for i,s in enumerate(sources) if not keep_ads and is_ads_or_mixed_activity(s.activity)}
     names=set();warnings=_idle_raw_correction_warnings(sources,source_profile)
     for i,source in enumerate(sources):
         if i in excluded:continue
-        if i in helpers or (not source.activity and i>=len(source_profile.slots)):
-            warnings.append(f'排除无 Activity 的非官方 sequence（来源序号 {i}）: {source.name}');continue
         if not source.name or any(c in source.name for c in '\r\n\x00"') or source.name.lower() in names:
-            raise ValueError('无效或重复的 sequence 名称: '+source.name)
-        if source.frame_count<1 or not math.isfinite(source.fps) or source.fps<=0:raise ValueError('sequence 帧数/FPS 无效: '+source.name)
+            raise ValueError(tr('无效或重复的 sequence 名称: {0}', source.name))
+        if source.frame_count<1 or not math.isfinite(source.fps) or source.fps<=0:raise ValueError(tr('sequence 帧数/FPS 无效: {0}', source.name))
         names.add(source.name.lower())
     eligible=[i for i,r in enumerate(roles) if i not in excluded and not r.unused and not _extra_activity(sources[i].activity)]
     used_groups=set();mapped_sources=set();selected={};rows=[];missing=[]
@@ -108,10 +105,10 @@ def plan_melee_sequences(sources,source_profile,target_profile,*,keep_ads=True,r
         if matching:chosen=matching[0]
         elif available:
             chosen=rng.choice(available)
-            warnings.append(f'{slot.name} 无对应方向，随机复用源攻击: {sources[chosen].name}')
+            warnings.append(tr('{0} 无对应方向，随机复用源攻击: {1}', slot.name, sources[chosen].name))
         elif pool:
             chosen=rng.choice(pool)
-            warnings.append(f'{slot.name} 随机复用源攻击: {sources[chosen].name}')
+            warnings.append(tr('{0} 随机复用源攻击: {1}', slot.name, sources[chosen].name))
         else:chosen=None
         selected[group]=chosen
         if chosen is not None:used_groups.add(roles[chosen].group)
@@ -128,7 +125,7 @@ def plan_melee_sequences(sources,source_profile,target_profile,*,keep_ads=True,r
             # still need a playable pose, rather than a one-frame placeholder.
             pool=[i for i in eligible if roles[i].visible and roles[i].semantic.startswith('attack')
                   and roles[i].semantic!='attack_hard']
-            if pool:warnings.append(f'{slot.name} 缺少重击动作，复用可播放的普通攻击。')
+            if pool:warnings.append(tr('{0} 缺少重击动作，复用可播放的普通攻击。', slot.name))
         if not pool and slot.semantic=='idle_raw':pool=[i for i in eligible if roles[i].semantic=='idle']
         core=[i for i in pool if roles[i].official];pool=core or pool
         if not pool:return None
@@ -150,11 +147,11 @@ def plan_melee_sequences(sources,source_profile,target_profile,*,keep_ads=True,r
             chosen=choose(idle_slot) if idle_slot else None
             source,reference_index=_helper_idle_motion(sources[chosen] if chosen is not None else None,slot)
             idle_fallback=source is not None
-            if idle_fallback:warnings.append(f'{slot.name} 缺少辅助动作，复用 {source.name} 的 idle 动画引用 {reference_index}。')
+            if idle_fallback:warnings.append(tr('{0} 缺少辅助动作，复用 {1} 的 idle 动画引用 {2}。', slot.name, source.name, reference_index))
         if source is None and not slot.unused:
             required=slot.semantic in ('idle','deploy','push') or (slot.semantic.startswith('attack') and slot.semantic!='attack_hard')
             if required:missing.append(slot.name)
-            else:warnings.append(f'{slot.name} 缺少可选动作，保留官方静态占位槽。')
+            else:warnings.append(tr('{0} 缺少可选动作，保留官方静态占位槽。', slot.name))
         if chosen is not None:
             used_groups.add(roles[chosen].group)
             # A full source sequence already represented by a target slot is
@@ -179,12 +176,11 @@ def plan_melee_sequences(sources,source_profile,target_profile,*,keep_ads=True,r
         fps,numframes=_timing(source,replace(compatible,hidden=False)) if compatible else (source.fps,None)
         static_notice=_static_timing_warning(source,compatible) if compatible else None
         if static_notice:warnings.append(static_notice)
-        name=source.name;counter=1
-        while name.lower() in reserved:name=source.name+'_variant_'+str(counter);counter+=1
-        reserved.add(name.lower())
+        name=_reserve_sequence_name(source.name,reserved)
         activity=compatible.activity if compatible and source.activity and not _extra_activity(source.activity) else source.activity
         if _misassigned_idle_raw(source,source_profile) is not None:activity=''
         rows.append(PlannedSequence(name,activity,source,fps,numframes,False,None,role.inferred,role.layer,role.visible))
-        if compatible is None and not source.loop:warnings.append(f'额外动作 {source.name} 没有目标官方时间基准，保留原 FPS。')
+        if compatible is None and not source.loop:warnings.append(tr('额外动作 {0} 没有目标官方时间基准，保留原 FPS。', source.name))
+    _append_unofficial_blank(rows,sources,unofficial_blank,reserved)
     rows,warnings=_retain_sequence_dependencies(rows,sources,warnings,excluded=excluded)
     return SequencePlan(tuple(rows),tuple(warnings),tuple(missing),tuple(sources[i].name for i in sorted(excluded)),keep_ads)

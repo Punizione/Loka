@@ -9,6 +9,7 @@ from dataclasses import dataclass,replace
 import math
 import re
 
+from .i18n import tr
 from .weapon_sequences import _classify,_extra_activity,_timing
 
 #
@@ -104,7 +105,7 @@ def borrow_animation(source):
     for index, animation in enumerate(references):
         if animation.delta: continue
         if animation.frame_count < 1 or not math.isfinite(animation.fps) or animation.fps <= 0:
-            raise ValueError('换弹来源动画帧数/FPS 无效: ' + animation.name)
+            raise ValueError(tr('换弹来源动画帧数/FPS 无效: {0}', animation.name))
         return replace(source, frame_count=animation.frame_count, fps=animation.fps, loop=False), index
     return replace(source, loop=False), 0
 
@@ -139,11 +140,14 @@ def build_map(sources, source_profile, *, eligible=None) -> MeleeFirearmMap:
     groups.sort(key=lambda group: (group[0], group[1]))
     if groups:
         _, fire_timer, fire_playback = groups[0]
-        warnings.append(f'近战攻击组：计时层 {sources[fire_timer].name}'
-                        + (f'，播放层 {sources[fire_playback].name}。' if fire_playback is not None else '。'))
+        if fire_playback is None:
+            warnings.append(tr('近战攻击组：计时层 {0}。', sources[fire_timer].name))
+        else:
+            warnings.append(tr('近战攻击组：计时层 {0}，播放层 {1}。',
+                               sources[fire_timer].name, sources[fire_playback].name))
     else:
         fire_timer = fire_playback = None
-        warnings.append('近战来源没有可用攻击动作（HIT*/SHOOT_LAYER/SWINGHARD），无法填充目标 fire 槽。')
+        warnings.append(tr('近战来源没有可用攻击动作（HIT*/SHOOT_LAYER/SWINGHARD），无法填充目标 fire 槽。'))
     push = [index for index in range(len(sources))
             if usable(index) and roles[index].semantic == 'push']
     push_timer = next((index for index in push if not roles[index].layer), None)
@@ -151,9 +155,9 @@ def build_map(sources, source_profile, *, eligible=None) -> MeleeFirearmMap:
     if push_timer is None and push_playback is not None:
         push_timer, push_playback = push_playback, None
     if push_timer is not None:
-        warnings.append(f'近战推击：{sources[push_timer].name} 填入目标 melee 槽。')
+        warnings.append(tr('近战推击：{0} 填入目标 melee 槽。', sources[push_timer].name))
     else:
-        warnings.append('近战来源没有推击动作，melee 槽复用击打组。')
+        warnings.append(tr('近战来源没有推击动作，melee 槽复用击打组。'))
     return MeleeFirearmMap(fire_timer, fire_playback, push_timer, push_playback, tuple(warnings))
 
 
@@ -177,8 +181,8 @@ def remap_ads_rows(rows, target_profile, reserved, warnings):
         rows[winner] = replace(rows[winner], activity=activity)
         activities.add(activity)
         for _, _, row in candidates[1:]:
-            warnings.append(f'ADS 主攻击备用 {row.name}：保留原 Activity {row.activity}'
-                            f'（{activity} 已由 {rows[winner].name} 占用）。')
+            warnings.append(tr('ADS 主攻击备用 {0}：保留原 Activity {1}（{2} 已由 {3} 占用）。',
+                               row.name, row.activity, activity, rows[winner].name))
     reload_empty = any(slot.semantic == 'reload_empty' and not slot.unused
                        for slot in target_profile.slots)
     for row in tuple(rows):
@@ -206,5 +210,5 @@ def remap_ads_rows(rows, target_profile, reserved, warnings):
                                 preserve_source_fps=False, fps_scale=None, fps_scale_ratio=None,
                                 source_layer=None, source_visible=None, reload_parts=(),
                                 reload_helpers=(), reload_helper=False, source_sequence_map=()))
-            warnings.append(f'ADS 换弹：{row.name} 另生成 {name}（{activity}）。')
+            warnings.append(tr('ADS 换弹：{0} 另生成 {1}（{2}）。', row.name, name, activity))
     return tuple(rows)

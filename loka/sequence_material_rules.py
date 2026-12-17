@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .i18n import tr
 from .sequence_material_phases import PRINT_HEAD
 
 GAIN_STEPS = 63
@@ -53,7 +54,7 @@ def synthesize_rule_frame(static, template, rule, frame_index, *, sweep_color=No
     from PIL import Image
     from .sequence_material_vtf import check_cancel
     if not 0 <= frame_index < template.program.frames:
-        raise ValueError('材质阶段帧索引超出范围。')
+        raise ValueError(tr('材质阶段帧索引超出范围。'))
     parameters = [field.at(frame_index, cancelled=cancelled) for field in template.program.fields]
     modes, alphas, red, green, blue, floors, strengths, hues, material_gain = parameters
     current = static.tobytes()

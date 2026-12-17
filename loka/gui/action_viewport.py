@@ -7,7 +7,7 @@ from PySide6.QtCore import Signal, QTimer, Qt
 from PySide6.QtGui import QImage, QMatrix4x4, QSurfaceFormat, QVector3D
 from PySide6.QtOpenGL import QOpenGLBuffer, QOpenGLShader, QOpenGLShaderProgram, QOpenGLTexture
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
-from ..i18n import tr, display_text
+from ..i18n import tr
 
 
 def preview_surface_format():
@@ -173,7 +173,7 @@ class ActionViewport(QOpenGLWidget):
 
     def _report(self,message):
         if message and message not in self._reported:
-            self._reported.add(message);self.warning.emit(display_text(message))
+            self._reported.add(message);self.warning.emit(message)
 
     def set_model(self,model,materials):
         # Hidden viewports may not paint again. Retire the previous model now,
@@ -200,7 +200,7 @@ class ActionViewport(QOpenGLWidget):
                 if self._camera_reference is None:self._camera_reference=dict(self._pose.attachments)
                 for message in self.model.warnings:self._report(message)
             except Exception as error:
-                self._pose=None;self._report(tr('成品动作求值失败: {error}',error=display_text(str(error))))
+                self._pose=None;self._report(tr('成品动作求值失败: {error}',error=str(error)))
         self.update()
 
     def set_camera_mode(self,mode):
@@ -336,7 +336,7 @@ class ActionViewport(QOpenGLWidget):
             functions.glDepthMask(True);functions.glDisable(0x0BE2);functions.glDisable(0x0B44)
             program.release()
         except Exception as error:
-            self.render_error=tr('OpenGL 预览不可用: {error}',error=display_text(str(error)))
+            self.render_error=tr('OpenGL 预览不可用: {error}',error=str(error))
             self._report(self.render_error)
 
     def _paint_background(self):

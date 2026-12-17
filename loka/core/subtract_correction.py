@@ -20,9 +20,9 @@ from typing import Any, Optional
 import math
 import re
 
-from .constants import STUDIO_DELTA, STUDIO_LOOPING
-from .ani import extract_anim_value
-from .naming import create_corrective_animation_name
+from .constants import STUDIO_DELTA
+from .ani import extract_anim_value, playable_animation_sections
+from .naming import create_corrective_animation_name, plan_qc_names
 from .vectors import SourceVector
 from .writers.animation import (
     add_subtract_base_pose,
@@ -50,19 +50,22 @@ def is_subtract_correction_active(options: Any) -> bool:
     return bool(getattr(options, "subtract_correction", False))
 
 
+class _IdleCandidates(list):
+    """Keep sequence roles and indexed QC names with the original descriptors."""
+    def __init__(self, data):
+        super().__init__()
+        self.roles = _idle_sequence_roles(data)
+        self.symbols = animation_qc_symbols(data)
+
+
 def find_idle_candidates(
     mdl_file_data: Any,
     subtract_anim_descs: Optional[list] = None,
 ) -> list:
     """Return the animation descs eligible as a subtract base ("idle" pool).
 
-    A candidate is a *named* animation (a real ``$animation`` in the QC, not an
-    ``@``-implied one) that:
-
-    * is not itself a delta/subtract animation (``STUDIO_DELTA`` clear),
-    * has "idle" in its name (case-insensitive), and
-    * is not one of the animations that the delta sequences turn into
-      corrective subtracts (``subtract_anim_descs``).
+    Named idles retain their historical eligibility. An empty descriptor
+    label needs an absolute idle sequence to identify its role.
 
     Returns them in MDL animation order.
     """
@@ -71,15 +74,16 @@ def find_idle_candidates(
     if subtract_anim_descs:
         excluded = {id(desc) for desc in subtract_anim_descs}
 
-    candidates: list = []
+    candidates = _IdleCandidates(mdl_file_data)
     for an_animation_desc in animation_descs:
         name = _get(an_animation_desc, "theName", "")
-        if name == "" or name[0] == "@":
+        if name.startswith("@"):
             continue
         flags = _get(an_animation_desc, "flags", 0)
         if (flags & STUDIO_DELTA) != 0:
             continue
-        if "idle" not in name.lower():
+        is_idle = "idle" in name.lower() if name else id(an_animation_desc) in candidates.roles
+        if not is_idle:
             continue
         if id(an_animation_desc) in excluded:
             continue
@@ -107,9 +111,12 @@ def resolve_idle_desc_for_item(
     if not candidates:
         return None
 
+    symbols = getattr(candidates, 'symbols', {})
+    if candidate_roles is None:
+        candidate_roles = getattr(candidates, 'roles', {})
     if selected_name:
         for a_candidate in candidates:
-            if _get(a_candidate, "theName", "") == selected_name:
+            if selected_name in (_get(a_candidate, "theName", ""), symbols.get(id(a_candidate))):
                 return a_candidate
         # Fall through to the automatic matching when the picked name does not
         # exist in this model.
@@ -144,6 +151,34 @@ def _ads_idle_role(sequence: Any, animation: Any) -> bool:
     return ('ads' in (_get(sequence,'theName','')+' '+_get(animation,'theName','')).lower()
             or activity.startswith('MIXED_')
             or any('_'+role+'_' in activity for role in ('PRIMARY','SECONDARY','TERTIARY','FOURTH')))
+
+
+def _idle_sequence_roles(data):
+    roles = {}
+    animations = _get(data, 'theAnimationDescs', [])
+    for seq in _get(data, 'theSequenceDescs', []):
+        if _get(seq, 'flags', 0) & STUDIO_DELTA:
+            continue
+        activity = _get(seq, 'theActivityName', '')
+        if not (_is_real_idle_activity(activity) or
+                (not activity and re.fullmatch(r'(?:ads_)?idle(?:_?\d+)?', _get(seq, 'theName', ''), re.I))):
+            continue
+        for index in _get(seq, 'theAnimDescIndexes', []):
+            if isinstance(index, int) and 0 <= index < len(animations):
+                anim = animations[index]
+                roles.setdefault(id(anim), set()).add(_ads_idle_role(seq, anim))
+    return roles
+
+
+def animation_qc_symbols(data):
+    """Resolve indexed symbols for selection before a QC writer exists."""
+    changes = plan_qc_names([('', data)])
+    names = {(id(c.item), c.attribute): c.repaired for c in changes}
+    result = {}
+    for anim in _get(data, 'theAnimationDescs', []):
+        attr = 'theSemanticAnimationName' if getattr(anim, 'theSemanticAnimationName', '') else 'theName'
+        result[id(anim)] = names.get((id(anim), attr), getattr(anim, attr))
+    return result
 
 
 def _semantic_idle_candidates(mdl_file_data: Any, excluded_descs: list) -> list:
@@ -383,7 +418,7 @@ def _require_decoded_pose_path(desc: Any, bone_count: int, frame_count: int,
     """Admit only resident RAW/RLE records handled by calc_animation.
 
     A complete dictionary of default bone poses is not decoding evidence.
-    FRAMEANIM has a separate writer/decoder and cannot prove this fallback.
+    This witness checks RAW/RLE offsets and spans only.
     """
     if desc.flags & 0x40:
         raise ValueError(context + ": unsupported FRAMEANIM full-pose evidence")
@@ -393,11 +428,15 @@ def _require_decoded_pose_path(desc: Any, bone_count: int, frame_count: int,
     section_size = _get(desc, "sectionFrameCount", 0)
     if not isinstance(section_size, int) or section_size < 0 or _get(desc, "animOffset", 0) <= 0:
         raise ValueError(context + ": unavailable full-pose record offsets")
-    last_section = (frame_count - 1) // section_size if section_size else 0
     table = _get(desc, "theSections", None)
     if section_size and (not table or _get(desc, "sectionOffset", 0) <= 0):
         raise ValueError(context + ": missing full-pose section table")
-    for index in range(last_section + 1):
+    remaining = frame_count
+    for index, available, _ in playable_animation_sections(desc.frameCount, section_size):
+        if remaining == 0:
+            break
+        needed = min(available, remaining)
+        remaining -= needed
         if table:
             if index >= len(table) or table[index].animBlock or table[index].animOffset <= 0:
                 raise ValueError(context + ": external/unavailable full-pose section")
@@ -407,7 +446,6 @@ def _require_decoded_pose_path(desc: Any, bone_count: int, frame_count: int,
         indexes = [record.boneIndex for record in records]
         if indexes != sorted(set(indexes)) or any(not 0 <= i < bone_count for i in indexes):
             raise ValueError(context + ": unsupported full-pose bone records")
-        needed = min(section_size, frame_count-index*section_size) if section_size else frame_count
         for record in records:
             if record.flags & ~0x3f:
                 raise ValueError(context + ": unsupported full-pose record encoding")
@@ -484,13 +522,13 @@ def _candidate_full_pose_evidence(mdl_file_data: Any, animation: Any,
 
 def _select_semantic_base(mdl_file_data: Any, sequence: Any, animation: Any,
                           candidates: list, selected_name: str,
-                          old_choice: Any, *, validate_errors: bool = True) -> Any:
+                          old_choice: Any, *, validate_errors: bool = True, symbols=None) -> Any:
     context = (f'{_get(mdl_file_data,"theModelName","")}: '
                f'{_get(animation,"theName","")} / {_get(sequence,"theName","")}')
     eligible = [candidate for _source, candidate in candidates]
     if selected_name:
         eligible = [candidate for candidate in eligible
-                    if _get(candidate, "theName", "") == selected_name]
+                    if selected_name in (_get(candidate, "theName", ""), (symbols or {}).get(id(candidate)))]
         if len(eligible) != 1:
             raise ValueError(context + f": explicit real idle base {selected_name!r} is unknown/ambiguous")
     if not eligible:
@@ -557,13 +595,12 @@ def _select_semantic_base(mdl_file_data: Any, sequence: Any, animation: Any,
     return equivalent[0][0]
 
 
-def collect_subtract_anim_descs(mdl_file_data: Any) -> list:
+def collect_subtract_anim_descs(mdl_file_data: Any, *, preserve=False) -> list:
     """Implement the collection half of ``SetUpCorrectiveSubtractAnimationBlocks``.
 
-    Walks every ``STUDIO_DELTA`` sequence and gathers the animation descs it
-    references -- those are the ones the parser turns into corrective (subtract)
-    animations.  Returns ``(sequence_desc, animation_desc)`` pairs, deduped on
-    the animation desc (a desc shared by several delta sequences appears once).
+    Include declared deltas even in an absolute sequence. The semantic writer
+    can also promote sequence-owned @ animations in such a blend. A shared
+    descriptor gets a single subtract operation and a single SMD.
     """
     sequence_descs = _get(mdl_file_data, "theSequenceDescs", None)
     animation_descs = _get(mdl_file_data, "theAnimationDescs", []) or []
@@ -574,16 +611,18 @@ def collect_subtract_anim_descs(mdl_file_data: Any) -> list:
         return pairs
 
     for a_sequence_desc in sequence_descs:
-        if (_get(a_sequence_desc, "flags", 0) & STUDIO_DELTA) == 0:
-            continue
         anim_desc_indexes = _get(a_sequence_desc, "theAnimDescIndexes", None)
         if anim_desc_indexes is None or len(anim_desc_indexes) <= 0:
             continue
         for index in anim_desc_indexes:
-            try:
-                an_animation_desc = animation_descs[index]
-            except (IndexError, TypeError):
+            if not isinstance(index, int) or not 0 <= index < len(animation_descs):
                 continue
+            an_animation_desc = animation_descs[index]
+            if not _get(a_sequence_desc, 'flags', 0) & STUDIO_DELTA:
+                if not _get(an_animation_desc, 'flags', 0) & STUDIO_DELTA:
+                    continue
+                if not preserve and _get(an_animation_desc, 'theName', '').startswith('@'):
+                    continue
             if id(an_animation_desc) in seen:
                 continue
             seen.add(id(an_animation_desc))
@@ -617,19 +656,13 @@ def apply_corrective_subtract_setup(mdl_file_data: Any, options: Any) -> list:
         item.theCorrectiveAnimationName = ""
         for attribute in ("theSubtractCorrectionBaseDesc", "theRequiresSemanticBase",
                           "theSemanticSubtractName", "theSemanticAnimationName",
-                          "thePreserveSourceTouchCurves", "theCorrectiveAnimationSymbol"):
+                          "thePreserveSourceTouchCurves", "theCorrectiveAnimationSymbol",
+                          "theSubtractAnimationDesc"):
             if hasattr(item, attribute):
                 delattr(item, attribute)
 
-    subtract_pairs = collect_subtract_anim_descs(mdl_file_data)
     preserve = bool(getattr(options, "preserve_animation_semantics", False))
-    if preserve:
-        seen = {id(d) for _,d in subtract_pairs}
-        for sequence in (_get(mdl_file_data,"theSequenceDescs",[]) or []):
-            for index in (_get(sequence,"theAnimDescIndexes",[]) or []):
-                desc = mdl_file_data.theAnimationDescs[index]
-                if _get(desc,"flags",0)&STUDIO_DELTA and id(desc) not in seen:
-                    subtract_pairs.append((sequence,desc));seen.add(id(desc))
+    subtract_pairs = collect_subtract_anim_descs(mdl_file_data, preserve=preserve)
     if not subtract_pairs:
         return corrective_animation_descs
 
@@ -647,20 +680,17 @@ def apply_corrective_subtract_setup(mdl_file_data: Any, options: Any) -> list:
         for _source,candidate in semantic_candidates:
             if all(candidate is not existing for existing in candidates):
                 candidates.append(candidate)
-    candidate_roles={}
+    candidate_roles = getattr(candidates, 'roles', {})
+    symbols = getattr(candidates, 'symbols', {})
     animations=_get(mdl_file_data,'theAnimationDescs',[]) or []
-    for source in (_get(mdl_file_data,'theSequenceDescs',[]) or []):
-        if not _is_real_idle_activity(str(_get(source,'theActivityName',''))):continue
-        for index in (_get(source,'theAnimDescIndexes',[]) or []):
-            if isinstance(index,int) and 0<=index<len(animations):
-                base=animations[index]
-                candidate_roles.setdefault(id(base),set()).add(_ads_idle_role(source,base))
     reserved={_get(item,'theName','').casefold() for item in (
         *(_get(mdl_file_data,'theAnimationDescs',[]) or []),
         *(_get(mdl_file_data,'theSequenceDescs',[]) or []))}
 
     def base_symbol(animation):
         name=_get(animation,'theName','')
+        if not name:
+            return symbols[id(animation)]
         if not preserve or (name and not name.startswith('@')):
             return name
         alias=_get(animation,'theSemanticAnimationName','')
@@ -680,10 +710,13 @@ def apply_corrective_subtract_setup(mdl_file_data: Any, options: Any) -> list:
 
     def assign_subtract(sequence,animation,target_name):
         name=_get(animation,"theName","")
-        if preserve and (not name or name.startswith("@")):
+        # Only @ motions are inline. An empty label gets its own declaration
+        # and must carry its own subtract, including inside a blend.
+        if preserve and name.startswith("@"):
             animation.theSemanticSubtractName=target_name
-        elif not name or name.startswith("@"):
+        elif name.startswith("@"):
             sequence.theCorrectiveAnimationName=target_name
+            sequence.theSubtractAnimationDesc=animation
         else:
             animation.theCorrectiveAnimationName=target_name
 
@@ -697,19 +730,19 @@ def apply_corrective_subtract_setup(mdl_file_data: Any, options: Any) -> list:
 
         if required:
             match_name = name.lstrip("@") or _get(a_sequence_desc,"theName","")
-            selected = per_item_bases.get(match_name, selected_name)
+            selected = per_item_bases.get(symbols[id(an_animation_desc)], per_item_bases.get(match_name, selected_name))
             activity = _get(a_sequence_desc,"theActivityName","")
             wanted_ads = _ads_idle_role(a_sequence_desc,an_animation_desc) and not (
                 "IDLE_TO_LOWERED" in activity or "LOWERED_TO_IDLE" in activity)
             old_choice = resolve_idle_desc_for_item(
                 ('ads_' if wanted_ads else '')+match_name, candidates, "", prefer_plain=not wanted_ads,
-                candidate_roles=candidate_roles
             )
             base = _select_semantic_base(
                 mdl_file_data, a_sequence_desc, an_animation_desc,
                 [(source, candidate) for source,candidate in semantic_candidates
                  if selected or wanted_ads in candidate_roles.get(id(candidate),{_ads_idle_role(source,candidate)})], selected, old_choice,
                 validate_errors=bool(getattr(options,'validate_ik_errors',True)),
+                symbols=symbols,
             )
             assign_subtract(a_sequence_desc,an_animation_desc,base_symbol(base))
             an_animation_desc.theSubtractCorrectionBaseDesc = base
@@ -725,7 +758,8 @@ def apply_corrective_subtract_setup(mdl_file_data: Any, options: Any) -> list:
             # A per-item base chosen in the GUI (keyed by the listed name) wins
             # over the global idle selection; an unknown name falls back to the
             # automatic matching inside resolve_idle_desc_for_item.
-            item_selected = per_item_bases.get(match_name.lstrip("@"), selected_name)
+            item_selected = per_item_bases.get(symbols[id(an_animation_desc)],
+                                               per_item_bases.get(match_name.lstrip("@"), selected_name))
             # Resolve the base preference for state-transition activities.
             activity = _get(a_sequence_desc, "theActivityName", "")
             prefer_plain = (
@@ -735,7 +769,6 @@ def apply_corrective_subtract_setup(mdl_file_data: Any, options: Any) -> list:
                 match_name='ads_'+match_name
             base_desc = resolve_idle_desc_for_item(
                 match_name, candidates, item_selected, prefer_plain=prefer_plain,
-                candidate_roles=candidate_roles
             )
             if base_desc is not None:
                 idle_name = base_symbol(base_desc)
@@ -770,6 +803,7 @@ def apply_corrective_subtract_setup(mdl_file_data: Any, options: Any) -> list:
                 # A lone direct reference can carry subtract on its own sequence,
                 # independently of that sequence's DELTA/POST classification.
                 users[0].theCorrectiveAnimationName=target
+                users[0].theSubtractAnimationDesc=animation
             else:
                 # Shared implied descriptors require one declaration to preserve
                 # identity; mixed refs require it to isolate their operation.

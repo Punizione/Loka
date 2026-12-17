@@ -82,7 +82,8 @@ from qfluentwidgets import (
 )
 
 from .. import __version__
-from ..i18n import tr, display_text, set_language, install_qt_translations
+from .translations import UiTranslations
+from ..i18n import tr, tr_noop, set_language, install_qt_translations
 from ..process_limits import exception_text
 from ..core.bodygroup_events import DEFAULT_MIXED_SMD_NAMES, MIXED_ACTIVITIES
 from ..decompiler import DecompileOptions, MdlDecompiler, detect_mdl_version  # noqa: F401
@@ -101,12 +102,12 @@ from .status_badges import active_badges
 from .sequence_materials import SequenceMaterialInterface
 
 #: "自动匹配" choice in the Subtract tab's idle selector (uses name matching).
-AUTO_IDLE_CHOICE = "自动（按名称匹配，ads 优先）"
+AUTO_IDLE_CHOICE = tr_noop('自动（按名称匹配，ads 优先）')
 
 #: "自动匹配" choice in the BodyGroup tab's per-activity selectors.
-AUTO_BG_CHOICE = "自动（按名称匹配）"
+AUTO_BG_CHOICE = tr_noop('自动（按名称匹配）')
 
-INPUT_MODES = ("单个文件", "文件夹", "文件夹（含子目录）")
+INPUT_MODES = (tr_noop('单个文件'), tr_noop('文件夹'), tr_noop('文件夹（含子目录）'))
 
 #: ik_rule_handling values and their labels ("默认" is the parser's own output).
 
@@ -191,6 +192,7 @@ class GuiConfig(QConfig):
     update_proxy_url = ConfigItem("UpdateCheck", "ProxyUrl", "")
     conversion_isolate_materials = ConfigItem("WeaponConversion", "IsolateMaterials", False, _BoolValidator(False))
     conversion_normalize_vmt = ConfigItem("WeaponConversion", "NormalizeVmt", False, _BoolValidator(False))
+    conversion_remove_decals = ConfigItem("WeaponConversion", "RemoveDecals", False, _BoolValidator(False))
     conversion_keep_ads = ConfigItem("WeaponConversion", "KeepAds", True, _BoolValidator(True))
     conversion_keep_temp = ConfigItem("WeaponConversion", "KeepTemp", False, _BoolValidator(False))
     conversion_l4n = ConfigItem("WeaponConversion", "L4n", False, _BoolValidator(False))
@@ -285,7 +287,8 @@ class LogCard(CardWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 14, 18, 14)
         layout.setSpacing(8)
-        layout.addWidget(SubtitleLabel(title, self))
+        self.title_label = SubtitleLabel(title, self)
+        layout.addWidget(self.title_label)
 
         self.text = TextEdit(self)
         self.text.setReadOnly(True)
@@ -293,7 +296,7 @@ class LogCard(CardWidget):
         layout.addWidget(self.text)
 
     def append(self, message: str) -> None:
-        self.text.append(display_text(message))
+        self.text.append(message)
         scrollbar = self.text.verticalScrollBar()
         scrollbar.setValue(scrollbar.maximum())
 
@@ -341,6 +344,7 @@ class HomeInterface(ScrollArea):
                  artwork_layout: ArtworkLayout | None = None,
                  show_tuning: bool = False) -> None:
         super().__init__(parent)
+        self._ui = UiTranslations()
         self.startup_artwork = artwork
         self.artwork_layout = artwork_layout or ArtworkLayout()
         self.artwork_controls = {}
@@ -364,16 +368,16 @@ class HomeInterface(ScrollArea):
         by_label.setAlignment(Qt.AlignHCenter)
         layout.addWidget(by_label)
 
-        version_label = BodyLabel(tr("版本：{version}", version=__version__), self)
+        version_label = self._ui.widget(BodyLabel, tr_noop("版本：{version}"), self, version=__version__)
         version_label.setAlignment(Qt.AlignHCenter)
         layout.addWidget(version_label)
 
         layout.addSpacing(10)
         for text in (
-            tr('本工具开源，免费，如果你是花钱获取的，说明你被骗了'),
-            tr('作者无Q群不接定制没有爱发电，不教任何提取/加密/外挂相关知识'),
+            tr_noop('本工具开源，免费，如果你是花钱获取的，说明你被骗了'),
+            tr_noop('作者无Q群不接定制没有爱发电，不教任何提取/加密/外挂相关知识'),
         ):
-            note = BodyLabel(text, self)
+            note = self._ui.widget(BodyLabel, text, self)
             note.setWordWrap(True)
             note.setAlignment(Qt.AlignHCenter)
             note.setStyleSheet("color: gray;")
@@ -390,6 +394,11 @@ class HomeInterface(ScrollArea):
         if show_tuning:
             self._create_artwork_tuning()
 
+    def retranslate_ui(self):
+        self._ui.refresh()
+        if hasattr(self, 'artwork_tuning_panel'):
+            self.artwork_tuning_panel.adjustSize()
+
     def _render_avatar(self) -> None:
         transform = self.artwork_layout.avatar
         self.logo_label.setPixmap(render_home_avatar(
@@ -405,21 +414,23 @@ class HomeInterface(ScrollArea):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(6)
         self.artwork_group_combo = ComboBox(panel)
-        self.artwork_group_combo.addItems([tr('第 {value0} 组', value0=i) for i in range(1, 7)] + [tr('夜间背景')])
+        for i in range(1, 7):
+            self._ui.add_option(self.artwork_group_combo, tr_noop('第 {value0} 组'), value0=i)
+        self._ui.add_option(self.artwork_group_combo, tr_noop('夜间背景'))
         self.artwork_group_combo.setCurrentIndex(6 if self.startup_artwork.is_night
                                                  else self.startup_artwork.pair_id - 1)
         self.artwork_group_combo.currentIndexChanged.connect(
             lambda index: self.artwork_preview_changed.emit(PREVIEW_CHOICES[index]))
         layout.addWidget(self.artwork_group_combo)
-        hint = CaptionLabel(tr('X 向右、Y 向下，单位为 px'), panel)
+        hint = self._ui.widget(CaptionLabel, tr_noop('X 向右、Y 向下，单位为 px'), panel)
         layout.addWidget(hint)
         for prefix, title, transform in (
-                ('avatar', tr('头像（圆内图像）'), self.artwork_layout.avatar),
-                ('background', tr('背景'), self.artwork_layout.background)):
-            layout.addWidget(BodyLabel(title, panel))
-            for field, label in (('x', 'X'), ('y', 'Y'), ('scale', tr('缩放'))):
+                ('avatar', tr_noop('头像（圆内图像）'), self.artwork_layout.avatar),
+                ('background', tr_noop('背景'), self.artwork_layout.background)):
+            layout.addWidget(self._ui.widget(BodyLabel, title, panel))
+            for field, label in (('x', 'X'), ('y', 'Y'), ('scale', tr_noop('缩放'))):
                 row = QHBoxLayout()
-                row.addWidget(CaptionLabel(label, panel))
+                row.addWidget(self._ui.widget(CaptionLabel, label, panel))
                 box = DoubleSpinBox(panel)
                 box.setRange(0.1, 5.0) if field == 'scale' else box.setRange(-2000.0, 2000.0)
                 box.setDecimals(2 if field == 'scale' else 1)
@@ -430,11 +441,11 @@ class HomeInterface(ScrollArea):
                 self.artwork_controls[f'{prefix}_{field}'] = box
                 box.valueChanged.connect(
                     lambda value, p=prefix, f=field: self._artwork_value_changed(p, f, value))
-        self.artwork_confirm_button = PrimaryPushButton(tr('确认当前组'), panel)
+        self.artwork_confirm_button = self._ui.widget(PrimaryPushButton, tr_noop('确认当前组'), panel)
         self.artwork_confirm_button.clicked.connect(
             lambda: self.artwork_layout_confirmed.emit(self.artwork_layout))
         layout.addWidget(self.artwork_confirm_button)
-        self.artwork_tuning_status = CaptionLabel(tr('切换保留草稿，确认后保存'), panel)
+        self.artwork_tuning_status = self._ui.widget(CaptionLabel, tr_noop('切换保留草稿，确认后保存'), panel)
         self.artwork_tuning_status.setWordWrap(True)
         layout.addWidget(self.artwork_tuning_status)
         panel.adjustSize()
@@ -457,13 +468,13 @@ class HomeInterface(ScrollArea):
         finally:
             for widget, previous in zip(widgets, blocked):
                 widget.blockSignals(previous)
-        self.artwork_tuning_status.setText(tr('切换保留草稿，确认后保存'))
+        self._ui.bind(self.artwork_tuning_status.setText, tr_noop('切换保留草稿，确认后保存'))
 
     def _artwork_value_changed(self, prefix: str, field: str, value: float) -> None:
         transform = replace(getattr(self.artwork_layout, prefix), **{field: value})
         self.artwork_layout = replace(self.artwork_layout, **{prefix: transform})
         self._render_avatar()
-        self.artwork_tuning_status.setText(tr('修改实时预览，确认后保存'))
+        self._ui.bind(self.artwork_tuning_status.setText, tr_noop('修改实时预览，确认后保存'))
         self.artwork_layout_changed.emit(self.artwork_layout)
 
     def event(self, event: QEvent) -> bool:
@@ -481,6 +492,7 @@ class SettingsInterface(ScrollArea):
 
     def __init__(self, parent: FluentWindow | None = None) -> None:
         super().__init__(parent)
+        self._ui = UiTranslations()
         self.scrollWidget = QWidget(self)
         layout = _vbox(self.scrollWidget)
 
@@ -526,7 +538,7 @@ class SettingsInterface(ScrollArea):
         group.addSettingCard(self.find_card)
         group.addSettingCard(self.advanced_card)
         layout.addWidget(group)
-        self.find_card.setToolTip(tr('填游戏路径时 兼容ADS处理会自动查找其中的 studiomdl.exe（bin 下）；也可直接指定兼容的模型编译器。设置会自动保存。'))
+        self._ui.bind(self.find_card.setToolTip, tr_noop('填游戏路径时 兼容ADS处理会自动查找其中的 studiomdl.exe（bin 下）；也可直接指定兼容的模型编译器。设置会自动保存。'))
 
         ffmpeg_card,ffmpeg_layout=self._section_card(group)
         self.ffmpeg_card=ffmpeg_card
@@ -541,12 +553,12 @@ class SettingsInterface(ScrollArea):
         self.ffmpeg_progress=ProgressBar(ffmpeg_card);self.ffmpeg_progress.setRange(0,100)
         self.ffmpeg_progress.setFixedWidth(140);self.ffmpeg_progress.hide()
         ffmpeg_row.addWidget(self.ffmpeg_progress,0,Qt.AlignVCenter)
-        self.ffmpeg_install_button=PushButton(tr('检测/安装'),ffmpeg_card)
-        self.ffmpeg_cancel_button=PushButton(tr('取消'),ffmpeg_card)
+        self.ffmpeg_install_button=self._ui.widget(PushButton, tr_noop('检测/安装'), ffmpeg_card)
+        self.ffmpeg_cancel_button=self._ui.widget(PushButton, tr_noop('取消'), ffmpeg_card)
         self.ffmpeg_cancel_button.hide()
         ffmpeg_row.addWidget(self.ffmpeg_install_button);ffmpeg_row.addWidget(self.ffmpeg_cancel_button)
         ffmpeg_layout.addLayout(ffmpeg_row)
-        self.ffmpeg_install_button.setToolTip(tr('先检测已有 FFmpeg，未找到时安装到当前用户目录并配置用户 PATH；下载与检查更新共用代理。'))
+        self._ui.bind(self.ffmpeg_install_button.setToolTip, tr_noop('先检测已有 FFmpeg，未找到时安装到当前用户目录并配置用户 PATH；下载与检查更新共用代理。'))
         self._ffmpeg_install=FFmpegInstallController(self)
         self.ffmpeg_install_button.clicked.connect(lambda:self._ffmpeg_install.start(self.update_proxy_url()))
         self.ffmpeg_cancel_button.clicked.connect(self._ffmpeg_install.cancel)
@@ -558,17 +570,17 @@ class SettingsInterface(ScrollArea):
         network_card,network_layout=self._section_card(self.network_group)
         self.network_card=network_card
         update_row = QHBoxLayout()
-        update_row.addWidget(BodyLabel(tr('当前版本：{version}',version=__version__),network_card),1)
-        self.check_update_button = PushButton(tr('检查更新'), network_card)
+        update_row.addWidget(self._ui.widget(BodyLabel, tr_noop('当前版本：{version}'), network_card, version=__version__),1)
+        self.check_update_button = self._ui.widget(PushButton, tr_noop('检查更新'), network_card)
         self.check_update_button.clicked.connect(
             lambda: self.check_update_requested.emit(self.update_proxy_url()))
         update_row.addWidget(self.check_update_button)
         network_layout.addLayout(update_row)
-        self.update_proxy_check = CheckBox(tr('使用代理（检查更新与 FFmpeg 下载）'), network_card)
+        self.update_proxy_check = self._ui.widget(CheckBox, tr_noop('使用代理（检查更新与 FFmpeg 下载）'), network_card)
         self.update_proxy_check.setChecked(CFG.get(CFG.update_use_proxy))
         network_layout.addWidget(self.update_proxy_check)
         self.update_proxy_edit = LineEdit(network_card)
-        self.update_proxy_edit.setPlaceholderText(tr('http://127.0.0.1:7890 或 socks5://127.0.0.1:1080'))
+        self._ui.bind(self.update_proxy_edit.setPlaceholderText, tr_noop('http://127.0.0.1:7890 或 socks5://127.0.0.1:1080'))
         self.update_proxy_edit.setText(CFG.get(CFG.update_proxy_url))
         self.update_proxy_edit.setEnabled(self.update_proxy_check.isChecked())
         self.update_proxy_check.toggled.connect(self.update_proxy_edit.setEnabled)
@@ -581,7 +593,7 @@ class SettingsInterface(ScrollArea):
         self.language_icon=IconWidget(FluentIcon.LANGUAGE,preferences_card)
         self.language_icon.setFixedSize(16,16)
         language_row.addWidget(self.language_icon);language_row.addSpacing(8)
-        language_row.addWidget(BodyLabel(tr("语言"), preferences_card),1)
+        language_row.addWidget(self._ui.widget(BodyLabel, tr_noop("语言"), preferences_card),1)
         self.language_box = ComboBox(preferences_card)
         self.language_box.addItem("中文", userData="zh_CN")
         self.language_box.addItem("English", userData="en_US")
@@ -592,17 +604,14 @@ class SettingsInterface(ScrollArea):
         preferences_layout.addLayout(language_row)
         layout.addWidget(self.network_group)
 
-        self.update_link = BodyLabel(
-            tr('<a href="https://github.com/Punizione/Loka/releases">[更新链接]</a> 随缘更新'),
-            self.scrollWidget,
-        )
+        self.update_link = self._ui.widget(BodyLabel, tr_noop('<a href="https://github.com/Punizione/Loka/releases">[更新链接]</a> 随缘更新'), self.scrollWidget)
         self.update_link.setOpenExternalLinks(True)
         footer_row = QHBoxLayout()
         footer_row.setSpacing(8)
         footer_row.addWidget(self.update_link)
         footer_row.addStretch(1)
         for identifier, label in active_badges():
-            badge = InfoBadge.success(tr(label), self.scrollWidget)
+            badge = self._ui.widget(InfoBadge.success, label, self.scrollWidget)
             badge.setObjectName('statusBadge_' + str(identifier))
             footer_row.addWidget(badge, 0, Qt.AlignVCenter)
         layout.addLayout(footer_row)
@@ -630,6 +639,10 @@ class SettingsInterface(ScrollArea):
 
     def _set_ffmpeg_status(self,configured,detail='',*,persist=True):
         detail=str(detail or '')
+        self._ffmpeg_state = (configured, detail)
+        self._ffmpeg_progress_state = None
+        if hasattr(self, 'ffmpeg_progress'):
+            self.ffmpeg_progress.setToolTip('')
         self.ffmpeg_status.setText(tr('FFmpeg：{state}',state=tr('已配置') if configured else tr('未知')))
         self.ffmpeg_status.setToolTip(detail)
         if persist:
@@ -638,11 +651,12 @@ class SettingsInterface(ScrollArea):
             CFG.save()
 
     def _ffmpeg_progress_changed(self,phase,done,total):
-        messages={'detect':'正在检测 FFmpeg…','metadata':'正在获取 FFmpeg 下载信息…','verify':'正在校验 FFmpeg…','configure':'正在配置 FFmpeg 环境变量…'}
+        self._ffmpeg_progress_state = (phase, done, total)
+        messages={'detect':tr_noop('正在检测 FFmpeg…'),'metadata':tr_noop('正在获取 FFmpeg 下载信息…'),'verify':tr_noop('正在校验 FFmpeg…'),'configure':tr_noop('正在配置 FFmpeg 环境变量…')}
         if phase=='download':
             self.ffmpeg_progress.setValue(round(100*done/total) if total else 0)
             message=tr('正在下载 FFmpeg：{done} / {total} MiB',done=f'{done/1048576:.1f}',total=f'{total/1048576:.1f}' if total else '?')
-        else:message=tr(messages.get(phase,'正在安装 FFmpeg…'))
+        else:message=tr(messages.get(phase,tr_noop('正在安装 FFmpeg…')))
         self.ffmpeg_status.setToolTip(message)
         self.ffmpeg_progress.setToolTip(message)
 
@@ -651,7 +665,7 @@ class SettingsInterface(ScrollArea):
             self._set_ffmpeg_status(CFG.get(CFG.ffmpeg_configured),CFG.get(CFG.ffmpeg_detail),persist=False);return
         if isinstance(outcome,Exception):
             message=exception_text(outcome)
-            self._set_ffmpeg_status(False,display_text(message))
+            self._set_ffmpeg_status(False,message)
             self._toast(tr('FFmpeg 安装失败：{error}',error=message),'error');return
         self._set_ffmpeg_status(True,str(outcome.executable)+'\n'+outcome.version)
         if outcome.reused:
@@ -662,8 +676,37 @@ class SettingsInterface(ScrollArea):
         return self.update_proxy_edit.text().strip() if self.update_proxy_check.isChecked() else ''
 
     def _language_changed(self, index: int) -> None:
-        CFG.set(CFG.language, self.language_box.itemData(index))
-        self._toast(tr("切换成功，重启后生效"), "success")
+        lang = self.language_box.itemData(index)
+        CFG.set(CFG.language, lang)
+        set_language(lang)
+        install_qt_translations(QApplication.instance(), lang)
+        window = self.window()
+        if isinstance(window, MainWindow) and hasattr(window, '_advanced_nav'):
+            window.retranslate_ui()
+        else:
+            self.retranslate_ui()
+        self._toast(tr('语言已切换'), 'success')
+
+    def retranslate_ui(self):
+        self._ui.refresh()
+        self.tools_group.titleLabel.setText(tr('工具配置'))
+        self.network_group.titleLabel.setText(tr('更新与网络'))
+        self.game_card.button.setText(tr('浏览'))
+        self.game_card.titleLabel.setText(tr('游戏路径'))
+        self.game_card.setContent(CFG.game_path.value or tr('未设置（用于自动查找 studiomdl.exe 与编译 -game 目录）'))
+        self.compiler_card.button.setText(tr('浏览'))
+        self.compiler_card.titleLabel.setText(tr('studiomdl.exe / 第三方编译器路径'))
+        self.compiler_card.setContent(CFG.studiomdl_path.value or tr('未设置（请选择模型编译器）'))
+        self.find_card.button.setText(tr('自动查找'))
+        self.find_card.titleLabel.setText(tr('从游戏路径查找编译器'))
+        self.find_card.setContent(tr('在游戏路径的 bin 目录（或深度 3 内）查找 studiomdl.exe，并定位 -game 目录'))
+        self.advanced_card.titleLabel.setText(tr('高级'))
+        switch = self.advanced_card.switchButton
+        switch.setText(QApplication.translate('SwitchSettingCard', 'On' if switch.isChecked() else 'Off'))
+        progress = self._ffmpeg_progress_state
+        self._set_ffmpeg_status(*self._ffmpeg_state, persist=False)
+        if progress:
+            self._ffmpeg_progress_changed(*progress)
 
     def _browse_game(self) -> None:
         path = QFileDialog.getExistingDirectory(self, tr('选择游戏路径'), CFG.game_path.value or "")
@@ -706,7 +749,7 @@ class SettingsInterface(ScrollArea):
     def _toast(self, message: str, kind: str) -> None:
         show = getattr(InfoBar, kind)
         show(
-            tr('设置'), display_text(message), self, duration=3000, parent=self,
+            tr('设置'), message, duration=3000, parent=self,
         )
 
 
@@ -715,24 +758,24 @@ class OneClickInterface(ScrollArea):
 
     def __init__(self, parent: FluentWindow | None = None) -> None:
         super().__init__(parent)
+        self._ui = UiTranslations()
         self.scrollWidget = QWidget(self)
         layout = _vbox(self.scrollWidget)
-        layout.addWidget(SubtitleLabel(tr('兼容ADS处理'), self))
+        layout.addWidget(self._ui.widget(SubtitleLabel, tr_noop('兼容ADS处理'), self))
 
-        note = CaptionLabel(
-            tr('备份原始模型 → 反编译（自动开启 subtract 修正 + BodyGroup处理）→ 编译 → 产物回填原位。编译失败会自动还原备份。'), self)
+        note = self._ui.widget(CaptionLabel, tr_noop('备份原始模型 → 反编译（自动开启 subtract 修正 + BodyGroup处理）→ 编译 → 产物回填原位。编译失败会自动还原备份。'), self)
         note.setWordWrap(True)
         layout.addWidget(note)
 
         input_card = CardWidget(self)
         input_layout = QVBoxLayout(input_card)
         input_layout.setContentsMargins(18, 14, 18, 14)
-        input_layout.addWidget(BodyLabel(tr('输入模型（.mdl 文件或文件夹）'), input_card))
+        input_layout.addWidget(self._ui.widget(BodyLabel, tr_noop('输入模型（.mdl 文件或文件夹）'), input_card))
         path_row = QHBoxLayout()
         self.input_edit = LineEdit(input_card)
-        self.input_edit.setPlaceholderText(tr('拖入 .mdl 文件或文件夹，或点浏览选择'))
+        self._ui.bind(self.input_edit.setPlaceholderText, tr_noop('拖入 .mdl 文件或文件夹，或点浏览选择'))
         path_row.addWidget(self.input_edit, 1)
-        browse = PushButton(tr('浏览'), input_card)
+        browse = self._ui.widget(PushButton, tr_noop('浏览'), input_card)
         browse.clicked.connect(self._browse)
         path_row.addWidget(browse)
         input_layout.addLayout(path_row)
@@ -741,9 +784,9 @@ class OneClickInterface(ScrollArea):
         flow_card = CardWidget(self)
         flow_layout = QVBoxLayout(flow_card)
         flow_layout.setContentsMargins(18, 14, 18, 14)
-        flow_layout.addWidget(BodyLabel(tr('执行流程'), flow_card))
-        steps = QLabel(
-            tr('① 原始模型及附属文件备份到 <mdl目录>/source\n② 反编译到 <mdl目录>/dec（qc/smd 固定位置，忽略 Output folder）\n③ 用「设置」页配置的编译器编译 qc\n④ 编译产物移回原模型位置'),
+        flow_layout.addWidget(self._ui.widget(BodyLabel, tr_noop('执行流程'), flow_card))
+        steps = self._ui.widget(QLabel,
+            tr_noop('① 原始模型及附属文件备份到 <mdl目录>/source\n② 反编译到 <mdl目录>/dec（qc/smd 固定位置，忽略 Output folder）\n③ 用「设置」页配置的编译器编译 qc\n④ 编译产物移回原模型位置'),
             flow_card,
         )
         steps.setWordWrap(True)
@@ -753,30 +796,29 @@ class OneClickInterface(ScrollArea):
         options_card = CardWidget(self)
         options_layout = QVBoxLayout(options_card)
         options_layout.setContentsMargins(18, 14, 18, 14)
-        options_layout.addWidget(BodyLabel(tr('处理选项'), options_card))
+        options_layout.addWidget(self._ui.widget(BodyLabel, tr_noop('处理选项'), options_card))
         ik_row = QHBoxLayout()
-        ik_row.addWidget(BodyLabel(tr('IK 处理 (ikrule):'), options_card))
+        ik_row.addWidget(self._ui.widget(BodyLabel, tr_noop('IK 处理 (ikrule):'), options_card))
         self.ik_box = ComboBox(options_card)
         for value, label in IK_HANDLING_LABELS.items():
             # Binary curve writeback belongs to weapon conversion's staged
             # compiler; standalone decompile/one-click only exports QC rules.
             if value == 'compatible':
                 continue
-            self.ik_box.addItem(tr(label), userData=value)
+            self._ui.add_option(self.ik_box, label, value)
         self.ik_box.setMinimumWidth(140)
         ik_row.addWidget(self.ik_box, 1)
         options_layout.addLayout(ik_row)
-        self.fadein_check = CheckBox(tr('推击淡入'), options_card)
+        self.fadein_check = self._ui.widget(CheckBox, tr_noop('推击淡入'), options_card)
         self.fadein_check.setChecked(False)
         options_layout.addWidget(self.fadein_check)
-        fadein_note = CaptionLabel(
-            tr('勾选后，普通、15连及 ADS/MIXED 推击动画的 fadein 强制为 0.2'), options_card)
+        fadein_note = self._ui.widget(CaptionLabel, tr_noop('勾选后，普通、15连及 ADS/MIXED 推击动画的 fadein 强制为 0.2'), options_card)
         fadein_note.setWordWrap(True)
         options_layout.addWidget(fadein_note)
         layout.addWidget(options_card)
 
         run_row = QHBoxLayout()
-        self.run_button = PrimaryPushButton(tr('开始处理'), self)
+        self.run_button = self._ui.widget(PrimaryPushButton, tr_noop('开始处理'), self)
         self.run_button.clicked.connect(self._run)
         run_row.addWidget(self.run_button)
         self.progress = IndeterminateProgressBar(self)
@@ -784,7 +826,8 @@ class OneClickInterface(ScrollArea):
         run_row.addWidget(self.progress, 1)
         layout.addLayout(run_row)
 
-        self.log_card = LogCard(tr('运行日志'), self)
+        self.log_card = LogCard('', self)
+        self._ui.bind(self.log_card.title_label.setText, tr_noop('运行日志'))
         layout.addWidget(self.log_card)
 
         self.setWidget(self.scrollWidget)
@@ -794,6 +837,9 @@ class OneClickInterface(ScrollArea):
         self.setObjectName("oneClickInterface")
         self.enableTransparentBackground()
 
+
+    def retranslate_ui(self):
+        self._ui.refresh()
 
     def _browse(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(self, tr('选择输入模型'), "", "MDL (*.mdl)")
@@ -810,44 +856,45 @@ class DecompileInterface(ScrollArea):
 
     def __init__(self, parent: FluentWindow | None = None) -> None:
         super().__init__(parent)
+        self._ui = UiTranslations()
         self.scrollWidget = QWidget(self)
         layout = _vbox(self.scrollWidget)
-        layout.addWidget(SubtitleLabel(tr('反编译'), self))
+        layout.addWidget(self._ui.widget(SubtitleLabel, tr_noop('反编译'), self))
 
         # Input card
         input_card = CardWidget(self)
         grid = QVBoxLayout(input_card)
         grid.setContentsMargins(18, 14, 18, 14)
-        grid.addWidget(BodyLabel(tr('输入 / 输出'), input_card))
+        grid.addWidget(self._ui.widget(BodyLabel, tr_noop('输入 / 输出'), input_card))
 
         mode_row = QHBoxLayout()
-        mode_row.addWidget(BodyLabel(tr('模式:'), input_card))
+        mode_row.addWidget(self._ui.widget(BodyLabel, tr_noop('模式:'), input_card))
         self.mode_box = ComboBox(input_card)
         for mode in INPUT_MODES:
-            self.mode_box.addItem(tr(mode), userData=mode)
+            self._ui.add_option(self.mode_box, mode, mode)
         mode_row.addWidget(self.mode_box)
         mode_row.addStretch(1)
         grid.addLayout(mode_row)
 
-        grid.addWidget(CaptionLabel(tr('输入 MDL / 文件夹:'), input_card))
+        grid.addWidget(self._ui.widget(CaptionLabel, tr_noop('输入 MDL / 文件夹:'), input_card))
         input_row = QHBoxLayout()
         self.input_edit = LineEdit(input_card)
         input_row.addWidget(self.input_edit, 1)
-        self.input_browse = PushButton(tr('浏览'), input_card)
+        self.input_browse = self._ui.widget(PushButton, tr_noop('浏览'), input_card)
         self.input_browse.clicked.connect(self._browse_input)
         input_row.addWidget(self.input_browse)
         grid.addLayout(input_row)
 
-        grid.addWidget(CaptionLabel(tr('输出文件夹（留空 = 输入目录下的 dec）:'), input_card))
+        grid.addWidget(self._ui.widget(CaptionLabel, tr_noop('输出文件夹（留空 = 输入目录下的 dec）:'), input_card))
         output_row = QHBoxLayout()
         self.output_edit = LineEdit(input_card)
         output_row.addWidget(self.output_edit, 1)
-        self.output_browse = PushButton(tr('浏览'), input_card)
+        self.output_browse = self._ui.widget(PushButton, tr_noop('浏览'), input_card)
         self.output_browse.clicked.connect(self._browse_output)
         output_row.addWidget(self.output_browse)
         grid.addLayout(output_row)
 
-        self.drop_hint = CaptionLabel(tr('支持将 .mdl 文件或文件夹直接拖入窗口任意位置'), input_card)
+        self.drop_hint = self._ui.widget(CaptionLabel, tr_noop('支持将 .mdl 文件或文件夹直接拖入窗口任意位置'), input_card)
         grid.addWidget(self.drop_hint)
         layout.addWidget(input_card)
 
@@ -855,23 +902,23 @@ class DecompileInterface(ScrollArea):
         files_card = CardWidget(self)
         files_layout = QVBoxLayout(files_card)
         files_layout.setContentsMargins(18, 14, 18, 14)
-        files_layout.addWidget(BodyLabel(tr('文件输出'), files_card))
+        files_layout.addWidget(self._ui.widget(BodyLabel, tr_noop('文件输出'), files_card))
         files_grid = QHBoxLayout()
         self.file_checks: dict[str, CheckBox] = {}
         files = [
-            ("write_qc_file", tr('QC 文件 (.qc)'), True),
-            ("write_reference_mesh_smd_file", tr('参考网格 SMD'), True),
-            ("write_lod_mesh_smd_files", tr('LOD 网格 SMD'), True),
-            ("write_physics_mesh_smd_file", tr('物理网格 SMD'), True),
-            ("write_vertex_animation_vta_file", tr('顶点动画 (.vta)'), True),
-            ("write_bone_animation_smd_files", tr('骨骼动画 SMD'), True),
-            ("write_procedural_bones_vrd_file", tr('程序骨骼 (.vrd)'), True),
-            ("write_declare_sequence_qci_file", tr('DeclareSequence QCI 文件'), False),
-            ("write_texture_files", tr('贴图 BMP 文件'), False),
+            ("write_qc_file", tr_noop('QC 文件 (.qc)'), True),
+            ("write_reference_mesh_smd_file", tr_noop('参考网格 SMD'), True),
+            ("write_lod_mesh_smd_files", tr_noop('LOD 网格 SMD'), True),
+            ("write_physics_mesh_smd_file", tr_noop('物理网格 SMD'), True),
+            ("write_vertex_animation_vta_file", tr_noop('顶点动画 (.vta)'), True),
+            ("write_bone_animation_smd_files", tr_noop('骨骼动画 SMD'), True),
+            ("write_procedural_bones_vrd_file", tr_noop('程序骨骼 (.vrd)'), True),
+            ("write_declare_sequence_qci_file", tr_noop('DeclareSequence QCI 文件'), False),
+            ("write_texture_files", tr_noop('贴图 BMP 文件'), False),
         ]
         columns = [QVBoxLayout() for _ in range(2)]
         for index, (attribute, label, default) in enumerate(files):
-            box = CheckBox(label, files_card)
+            box = self._ui.widget(CheckBox, label, files_card)
             box.setChecked(default)
             self.file_checks[attribute] = box
             columns[index % 2].addWidget(box)
@@ -885,19 +932,19 @@ class DecompileInterface(ScrollArea):
         text_card = CardWidget(self)
         text_layout = QHBoxLayout(text_card)
         text_layout.setContentsMargins(18, 14, 18, 14)
-        text_layout.addWidget(BodyLabel(tr('文本选项'), text_card))
+        text_layout.addWidget(self._ui.widget(BodyLabel, tr_noop('文本选项'), text_card))
         text_column = QVBoxLayout()
         text_layout.addLayout(text_column, 2)
         self.text_checks: dict[str, CheckBox] = {}
         texts = [
-            ("remove_path_from_smd_material_file_names", tr('移除 SMD 材质名中的路径'), True),
-            ("use_non_valve_uv_conversion", tr('使用非 Valve UV 转换'), False),
-            ("stricter_format", tr('更严格的格式（无头部注释）'), False),
-            ("prefix_file_names_with_model_name", tr('文件名前加模型名前缀'), False),
-            ("bone_animation_place_in_subfolder", tr('动画 SMD 放入子文件夹'), True),
+            ("remove_path_from_smd_material_file_names", tr_noop('移除 SMD 材质名中的路径'), True),
+            ("use_non_valve_uv_conversion", tr_noop('使用非 Valve UV 转换'), False),
+            ("stricter_format", tr_noop('更严格的格式（无头部注释）'), False),
+            ("prefix_file_names_with_model_name", tr_noop('文件名前加模型名前缀'), False),
+            ("bone_animation_place_in_subfolder", tr_noop('动画 SMD 放入子文件夹'), True),
         ]
         for attribute, label, default in texts:
-            box = CheckBox(label, text_card)
+            box = self._ui.widget(CheckBox, label, text_card)
             box.setChecked(default)
             self.text_checks[attribute] = box
             text_column.addWidget(box)
@@ -905,18 +952,19 @@ class DecompileInterface(ScrollArea):
         combo_column = QVBoxLayout()
         text_layout.addLayout(combo_column)
         text_layout.addStretch(1)
-        combo_column.addWidget(BodyLabel(tr('覆盖 MDL 版本:'), text_card))
+        combo_column.addWidget(self._ui.widget(BodyLabel, tr_noop('覆盖 MDL 版本:'), text_card))
         self.version_box = ComboBox(text_card)
-        self.version_box.addItems([tr('不覆盖')] + SUPPORTED_VERSIONS_TEXT.replace(" ", "").split(","))
+        self._ui.add_option(self.version_box, tr_noop('不覆盖'))
+        self.version_box.addItems(SUPPORTED_VERSIONS_TEXT.replace(" ", "").split(","))
         combo_column.addWidget(self.version_box)
         layout.addWidget(text_card)
 
         # Run row
         run_row = QHBoxLayout()
-        self.run_button = PrimaryPushButton(tr('开始反编译'), self)
+        self.run_button = self._ui.widget(PrimaryPushButton, tr_noop('开始反编译'), self)
         self.run_button.clicked.connect(self._run)
         run_row.addWidget(self.run_button)
-        self.cancel_button = PushButton(tr('取消'), self)
+        self.cancel_button = self._ui.widget(PushButton, tr_noop('取消'), self)
         self.cancel_button.clicked.connect(self._cancel)
         self.cancel_button.setEnabled(False)
         run_row.addWidget(self.cancel_button)
@@ -925,7 +973,8 @@ class DecompileInterface(ScrollArea):
         run_row.addWidget(self.progress, 1)
         layout.addLayout(run_row)
 
-        self.log_card = LogCard(tr('运行日志'), self)
+        self.log_card = LogCard('', self)
+        self._ui.bind(self.log_card.title_label.setText, tr_noop('运行日志'))
         layout.addWidget(self.log_card)
 
         self.setWidget(self.scrollWidget)
@@ -938,6 +987,9 @@ class DecompileInterface(ScrollArea):
         self._cancel_event = threading.Event()
 
     # -- input helpers -------------------------------------------------
+    def retranslate_ui(self):
+        self._ui.refresh()
+
     def _browse_input(self) -> None:
         if self.mode_box.currentIndex() == 0:  # File
             path, _filter = QFileDialog.getOpenFileName(self, tr('选择输入模型'), "", "MDL (*.mdl)")
@@ -999,36 +1051,34 @@ class SubtractInterface(ScrollArea):
 
     def __init__(self, parent: FluentWindow | None = None) -> None:
         super().__init__(parent)
+        self._ui = UiTranslations()
         self.scrollWidget = QWidget(self)
         layout = _vbox(self.scrollWidget)
-        layout.addWidget(SubtitleLabel(tr('Subtract修正'), self))
+        layout.addWidget(self._ui.widget(SubtitleLabel, tr_noop('Subtract修正'), self))
 
-        note = CaptionLabel(
-            tr('用真实 idle 作为 delta 序列的 subtract 基准，替代空的 *_corrective_animation；设置在反编译时自动应用。'), self)
+        note = self._ui.widget(CaptionLabel, tr_noop('用真实 idle 作为 delta 序列的 subtract 基准，替代空的 *_corrective_animation；设置在反编译时自动应用。'), self)
         note.setWordWrap(True)
         layout.addWidget(note)
 
-        self.path_label = CaptionLabel(tr('当前输入: 未选择'), self)
+        self.path_label = self._ui.widget(CaptionLabel, tr_noop('当前输入: 未选择'), self)
         self.path_label.setWordWrap(True)
         layout.addWidget(self.path_label)
 
         toolbar = QHBoxLayout()
         self.idle_box = ComboBox(self)
-        self.idle_box.addItem(tr(AUTO_IDLE_CHOICE), userData=AUTO_IDLE_CHOICE)
+        self._ui.add_option(self.idle_box, AUTO_IDLE_CHOICE, AUTO_IDLE_CHOICE)
         self.idle_box.setMinimumWidth(96)
         self.idle_box.currentIndexChanged.connect(self._sync_idle_label)
-        toolbar.addWidget(BodyLabel(tr('subtract 基准 (idle):'), self))
+        toolbar.addWidget(self._ui.widget(BodyLabel, tr_noop('subtract 基准 (idle):'), self))
         toolbar.addWidget(self.idle_box, 1)
-        self.load_button = PushButton(tr('从输入 MDL 读取'), self)
+        self.load_button = self._ui.widget(PushButton, tr_noop('从输入 MDL 读取'), self)
         self.load_button.clicked.connect(self._load_overview)
         toolbar.addWidget(self.load_button)
         layout.addLayout(toolbar)
 
         self.table = TableWidget(self)
         self.table.setColumnCount(7)
-        self.table.setHorizontalHeaderLabels(
-            [tr('名称'), tr('类型'), tr('标记'), tr('生成subtract'), tr('帧数'), tr('subtract基准'), tr('轴向调整(°)')]
-        )
+        self._ui.headers(self.table, [tr_noop('名称'), tr_noop('类型'), tr_noop('标记'), tr_noop('生成subtract'), tr_noop('帧数'), tr_noop('subtract基准'), tr_noop('轴向调整(°)')])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -1046,7 +1096,7 @@ class SubtractInterface(ScrollArea):
         edit_layout.setContentsMargins(18, 14, 18, 14)
         edit_column = QVBoxLayout()
         edit_layout.addLayout(edit_column, 1)
-        edit_column.addWidget(BodyLabel(tr('选中动作的轴向调整 (°) 与 subtract 基准'), edit_card))
+        edit_column.addWidget(self._ui.widget(BodyLabel, tr_noop('选中动作的轴向调整 (°) 与 subtract 基准'), edit_card))
         editor_row = QHBoxLayout()
         self.axis_spins: list[DoubleSpinBox] = []
         for label in ("X", "Y", "Z"):
@@ -1061,14 +1111,14 @@ class SubtractInterface(ScrollArea):
 
         base_row = QHBoxLayout()
         self.base_box = ComboBox(edit_card)
-        self.base_box.addItem(tr(AUTO_IDLE_CHOICE), userData=AUTO_IDLE_CHOICE)
+        self._ui.add_option(self.base_box, AUTO_IDLE_CHOICE, AUTO_IDLE_CHOICE)
         self.base_box.setMinimumWidth(96)
-        base_row.addWidget(BodyLabel(tr('基准:'), edit_card))
+        base_row.addWidget(self._ui.widget(BodyLabel, tr_noop('基准:'), edit_card))
         base_row.addWidget(self.base_box, 1)
-        apply_button = PushButton(tr('应用到选中动作'), edit_card)
+        apply_button = self._ui.widget(PushButton, tr_noop('应用到选中动作'), edit_card)
         apply_button.clicked.connect(self._apply_to_selected)
         base_row.addWidget(apply_button)
-        clear_button = PushButton(tr('清除选中动作'), edit_card)
+        clear_button = self._ui.widget(PushButton, tr_noop('清除选中动作'), edit_card)
         clear_button.clicked.connect(self._clear_selected)
         base_row.addWidget(clear_button)
         edit_column.addLayout(base_row)
@@ -1088,6 +1138,12 @@ class SubtractInterface(ScrollArea):
 
 
     # -- API used by the main window ----------------------------------
+    def retranslate_ui(self):
+        self._ui.refresh()
+        for row, item in enumerate(self._row_items):
+            self.table.item(row, 1).setText(tr(item.kind_label))
+            self.table.item(row, 3).setText(tr('是') if item.is_subtract else '-')
+
     def _make_table_adaptive(self) -> None:
         """Fit all columns into the viewport by stretching every column, so
         nothing gets clipped at the right edge at default window size."""
@@ -1114,7 +1170,7 @@ class SubtractInterface(ScrollArea):
 
         overview = read_mdl_overview(input_path)
         if overview.errors:
-            InfoBar.error(tr('Subtract修正'), display_text("\n".join(overview.errors)), duration=-1,
+            InfoBar.error(tr('Subtract修正'), "\n".join(overview.errors), duration=-1,
                           parent=self, position=InfoBarPosition.TOP)
             return
 
@@ -1135,7 +1191,7 @@ class SubtractInterface(ScrollArea):
             row = self.table.rowCount()
             self.table.insertRow(row)
             values = (
-                item.name, display_text(item.kind_label), flags,
+                item.name, tr(item.kind_label), flags,
                 tr('是') if item.is_subtract else "-", str(item.frame_count),
                 base_text, offset_text,
             )
@@ -1225,24 +1281,24 @@ class BodyGroupInterface(ScrollArea):
 
     def __init__(self, parent: FluentWindow | None = None) -> None:
         super().__init__(parent)
+        self._ui = UiTranslations()
         self.scrollWidget = QWidget(self)
         layout = _vbox(self.scrollWidget)
-        layout.addWidget(SubtitleLabel(tr('BodyGroup处理'), self))
+        layout.addWidget(self._ui.widget(SubtitleLabel, tr_noop('BodyGroup处理'), self))
 
-        note = CaptionLabel(
-            tr('给 MIXED_ON/MIXED_OFF 及 ads 过渡序列添加 AE_CL_BODYGROUP_SET_VALUE 事件；设置在反编译时自动应用。'), self)
+        note = self._ui.widget(CaptionLabel, tr_noop('给 MIXED_ON/MIXED_OFF 及 ads 过渡序列添加 AE_CL_BODYGROUP_SET_VALUE 事件；设置在反编译时自动应用。'), self)
         note.setWordWrap(True)
         layout.addWidget(note)
 
-        self.path_label = CaptionLabel(tr('当前输入: 未选择'), self)
+        self.path_label = self._ui.widget(CaptionLabel, tr_noop('当前输入: 未选择'), self)
         self.path_label.setWordWrap(True)
         layout.addWidget(self.path_label)
 
         toolbar = QHBoxLayout()
-        self.load_button = PushButton(tr('从输入 MDL 读取'), self)
+        self.load_button = self._ui.widget(PushButton, tr_noop('从输入 MDL 读取'), self)
         self.load_button.clicked.connect(self._load_overview)
         toolbar.addWidget(self.load_button)
-        toolbar.addWidget(BodyLabel(tr('混合 bodygroup:'), self))
+        toolbar.addWidget(self._ui.widget(BodyLabel, tr_noop('混合 bodygroup:'), self))
         self.group_box = ComboBox(self)
         self.group_box.setMinimumWidth(96)
         self.group_box.currentIndexChanged.connect(lambda _i: self._refresh())
@@ -1251,7 +1307,7 @@ class BodyGroupInterface(ScrollArea):
 
         self.table = TableWidget(self)
         self.table.setColumnCount(3)
-        self.table.setHorizontalHeaderLabels([tr('SMD 名称'), tr('序号 (smd_index)'), tr('自动匹配的活动')])
+        self._ui.headers(self.table, [tr_noop('SMD 名称'), tr_noop('序号 (smd_index)'), tr_noop('自动匹配的活动')])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table.setBorderVisible(True)
@@ -1267,7 +1323,7 @@ class BodyGroupInterface(ScrollArea):
         mapping_card = CardWidget(self)
         mapping_layout = QVBoxLayout(mapping_card)
         mapping_layout.setContentsMargins(18, 14, 18, 14)
-        mapping_layout.addWidget(BodyLabel(tr('活动 → bodygroup 条目 映射'), mapping_card))
+        mapping_layout.addWidget(self._ui.widget(BodyLabel, tr_noop('活动 → bodygroup 条目 映射'), mapping_card))
         self.activity_boxes: dict[str, ComboBox] = {}
         self.activity_infos: dict[str, CaptionLabel] = {}
         for activity in MIXED_ACTIVITIES:
@@ -1314,7 +1370,7 @@ class BodyGroupInterface(ScrollArea):
 
         overview = read_mdl_overview(input_path)
         if overview.errors:
-            InfoBar.error(tr('BodyGroup处理'), display_text("\n".join(overview.errors)), duration=-1, parent=self)
+            InfoBar.error(tr('BodyGroup处理'), "\n".join(overview.errors), duration=-1, parent=self)
             return
 
         self._overview = overview
@@ -1369,12 +1425,6 @@ class BodyGroupInterface(ScrollArea):
                     tr('bodygroup "{value0}" 只有 {value1} 个 mixed_ 开头条目（一般最少 4 个）。', value0=group.name, value1=group.mixed_count)
                 )
 
-        sequences_by_activity: dict[str, list] = {}
-        if self._overview is not None:
-            for item in self._overview.items:
-                if item.kind == "sequence" and item.activity in MIXED_ACTIVITIES:
-                    sequences_by_activity.setdefault(item.activity, []).append(item)
-
         for activity in MIXED_ACTIVITIES:
             box = self.activity_boxes[activity]
             box.blockSignals(True)
@@ -1384,6 +1434,23 @@ class BodyGroupInterface(ScrollArea):
                 box.addItem(name)
             box.setCurrentIndex(0)
             box.blockSignals(False)
+        self._refresh_activity_info()
+
+    def retranslate_ui(self):
+        self._ui.refresh()
+        for box in self.activity_boxes.values():
+            if box.count():
+                box.setItemText(0, tr(AUTO_BG_CHOICE))
+        self._refresh_activity_info()
+
+    def _refresh_activity_info(self):
+        sequences_by_activity: dict[str, list] = {}
+        if self._overview is not None:
+            for item in self._overview.items:
+                if item.kind == "sequence" and item.activity in MIXED_ACTIVITIES:
+                    sequences_by_activity.setdefault(item.activity, []).append(item)
+
+        for activity in MIXED_ACTIVITIES:
             matched = sequences_by_activity.get(activity, [])
             if matched:
                 names = ", ".join(item.name for item in matched)
@@ -1440,7 +1507,7 @@ class MainWindow(FluentWindow):
         if preview_artwork is not None:
             for path in (self.startup_artwork.avatar_path, self.startup_artwork.background_path):
                 if not path.is_file():
-                    raise FileNotFoundError(f"预览素材未就绪：{path}；请补齐该组素材后再验收。")
+                    raise FileNotFoundError(tr('预览素材未就绪：{value0}；请补齐该组素材后再验收。', value0=path))
         self._artwork_layout_store = layout_store if layout_store is not None else _default_artwork_layout_store()
         self.artwork_layout = self._artwork_layout_store.load(self.startup_artwork)
         self.setWindowTitle(f"Loka {__version__}")
@@ -1554,11 +1621,11 @@ class MainWindow(FluentWindow):
         try:
             path = self._artwork_layout_store.save(self.startup_artwork, layout)
         except (OSError, ValueError, TypeError) as error:
-            self.home_page.artwork_tuning_status.setText(tr('保存失败，请重试'))
-            InfoBar.error(tr('布局保存失败'), display_text(str(error)), duration=5000,
+            self.home_page._ui.bind(self.home_page.artwork_tuning_status.setText, tr_noop('保存失败，请重试'))
+            InfoBar.error(tr('布局保存失败'), str(error), duration=5000,
                           position=InfoBarPosition.TOP_RIGHT, parent=self)
             return
-        self.home_page.artwork_tuning_status.setText(tr('当前组参数已保存'))
+        self.home_page._ui.bind(self.home_page.artwork_tuning_status.setText, tr_noop('当前组参数已保存'))
         print(json.dumps({'artwork_layout_confirmed': 'night' if self.startup_artwork.is_night
                           else str(self.startup_artwork.pair_id),
                           'values': asdict(layout), 'path': str(path)}, ensure_ascii=False), flush=True)
@@ -1648,10 +1715,10 @@ class MainWindow(FluentWindow):
                                          text=tr('动作矫正'),onClick=self.show_action_correction)
         self.addSubInterface(self.decompile_page, FluentIcon.DOCUMENT, tr('反编译'))
         self._advanced_nav = (
-            (self.one_click_page, FluentIcon.PLAY, tr('兼容ADS处理'), self.weapon_conversion_page),
-            (self.subtract_page, FluentIcon.SYNC, tr('Subtract修正'), self.decompile_page),
-            (self.bodygroup_page, FluentIcon.TILES, tr('BodyGroup处理'), self.subtract_page),
-            (self.sequence_material_page, FluentIcon.TILES, tr('序列帧材质处理'), self.bodygroup_page),
+            (self.one_click_page, FluentIcon.PLAY, tr_noop('兼容ADS处理'), self.weapon_conversion_page),
+            (self.subtract_page, FluentIcon.SYNC, tr_noop('Subtract修正'), self.decompile_page),
+            (self.bodygroup_page, FluentIcon.TILES, tr_noop('BodyGroup处理'), self.subtract_page),
+            (self.sequence_material_page, FluentIcon.TILES, tr_noop('序列帧材质处理'), self.bodygroup_page),
         )
 
         # Always-on navigation chrome.  This used to live at the end of
@@ -1682,6 +1749,32 @@ class MainWindow(FluentWindow):
                 page.hide()
 
         self.settings_page.advanced_card.checkedChanged.connect(self._apply_advanced_mode)
+
+    def retranslate_ui(self):
+        navigation = self.navigationInterface
+        panel = navigation.panel
+        panel.returnButton.setToolTip(QApplication.translate('NavigationPanel', 'Back'))
+        panel.menuButton.setToolTip(QApplication.translate('NavigationPanel', 'Close Navigation'))
+        routes = {
+            self.home_page.objectName(): tr_noop('首页'),
+            self.settings_page.objectName(): tr_noop('设置'),
+            self.weapon_conversion_page.objectName(): tr_noop('武器转模'),
+            'actionCorrectionInterface': tr_noop('动作矫正'),
+            self.decompile_page.objectName(): tr_noop('反编译'),
+            'theme': tr_noop('深浅色'),
+        }
+        routes.update((page.objectName(), key) for page, _, key, _ in self._advanced_nav)
+        for route, key in routes.items():
+            if route in navigation.panel.items:
+                item = navigation.widget(route)
+                item.setText(tr(key))
+                item.setToolTip(tr(key))
+        for page in (self.home_page, self.one_click_page, self.decompile_page, self.subtract_page,
+                     self.bodygroup_page, self.weapon_conversion_page, self.sequence_material_page,
+                     self.settings_page, self.action_correction_page):
+            if page is not None:
+                page.retranslate_ui()
+        self._update_path_labels(self.decompile_page.input_edit.text())
 
     def _purge_nav_route(self, route_key: str) -> None:
         """Remove every nav widget carrying ``route_key``.
@@ -1718,7 +1811,7 @@ class MainWindow(FluentWindow):
             if self.stackedWidget.indexOf(page) == -1:
                 self.stackedWidget.addWidget(page)
             self.navigationInterface.insertItem(
-                index, routeKey=page.objectName(), icon=icon, text=text,
+                index, routeKey=page.objectName(), icon=icon, text=tr(text),
                 onClick=lambda _clicked=False, p=page: self.switchTo(p),
             )
         # NOTE: do not call show() here.  QStackedWidget::addWidget already leaves
@@ -1843,20 +1936,20 @@ class MainWindow(FluentWindow):
 
         def work():
             try:
-                signals.log.emit('[阶段] 解析 VPK 和来源武器')
+                signals.log.emit(tr('[阶段] 解析 VPK 和来源武器'))
                 result = inspect_weapon_package(path)
                 if cancel_event.is_set():
-                    signals.weapon_scan_outcome.emit((request,None,'解析已取消。'))
-                    signals.done.emit('解析已取消。')
+                    signals.weapon_scan_outcome.emit((request,None,tr('解析已取消。')))
+                    signals.done.emit(tr('解析已取消。'))
                     return
                 signals.weapon_scan_outcome.emit((request,result,''))
-                signals.done.emit('解析完成：'+result.weapon.name)
+                signals.done.emit(tr('解析完成：')+tr(result.weapon.name))
             except UnsupportedViewModelError as error:
                 signals.weapon_scan_outcome.emit((request,None,error))
                 signals.done.emit(str(error))
             except Exception as error:
                 signals.weapon_scan_outcome.emit((request,None,exception_text(error)))
-                signals.done.emit('解析失败：'+exception_text(error))
+                signals.done.emit(tr('解析失败：')+exception_text(error))
         self._start_weapon_worker(page,work,tr('解析 VPK'),scan_request=request)
         self._active_scan_request=request
         return True
@@ -1868,11 +1961,11 @@ class MainWindow(FluentWindow):
         try:
             target=page.target_box.currentData()
             if page.package is None or page.scan_path()!=page.package.path or not target:
-                raise ValueError('请选择已解析的来源 VPK 和有效目标武器')
+                raise ValueError(tr('请选择已解析的来源 VPK 和有效目标武器'))
             output=plan_output(page.package.path,target,page.output_edit.text())
-            if output.exists():raise FileExistsError('结果文件已存在，请更改名称：'+str(output))
+            if output.exists():raise FileExistsError(tr('结果文件已存在，请更改名称：{path}', path=output))
         except (OSError,ValueError) as error:
-            page.log_card.append('转换未开始：'+str(error));page.update_preview();return
+            page.log_card.append(tr('转换未开始：')+str(error));page.update_preview();return
         options = ConversionOptions(Path(page.input_edit.text().strip()),page.target_box.currentData(),
                                     page.output_edit.text(),bool(CFG.get(CFG.advanced) and page.keep_temp_check.isChecked()),
                                     (CFG.game_path.value or '').strip(),keep_ads=page.ads_check.isChecked(),
@@ -1884,34 +1977,35 @@ class MainWindow(FluentWindow):
                                     exclude_inspect_fps=bool(CFG.get(CFG.advanced) and page.inspect_fps_check.isChecked()),
                                     melee_attack_fps_preserve=bool(CFG.get(CFG.advanced) and page.melee_attack_fps_check.isChecked()),
                                     melee_reload_fps_preserve=bool(page.melee_reload_fps_applicable() and page.melee_reload_fps_check.isChecked()),
-                                    reload_loop_count=page.reload_loop_box.value())
+                                    reload_loop_count=page.reload_loop_box.value(),
+                                    remove_decals=page.remove_decals_check.isChecked())
         page.log_card.clear();page.begin_conversion(options)
 
         def work():
             try:
                 result = convert_weapon_package(options,
-                    on_stage=lambda m:self._signals.log.emit('[阶段] '+m),
-                    on_detail=lambda m:self._signals.log.emit('[详情] '+m),
+                    on_stage=lambda m:self._signals.log.emit(tr('[阶段] {stage}', stage=m)),
+                    on_detail=lambda m:self._signals.log.emit(tr('[详情] {message}', message=m)),
                     cancelled=self._cancel_event.is_set)
                 self._signals.weapon_result.emit(result)
                 if result.success:
-                    summary = (f'转换完成：{result.output_path}；{len(result.compiled_models)} 个目标模型，'
-                               f'{len(result.converted_audio_files)} 个目标 WAV，'
-                               f'{len(result.converted_material_files)} 个材质/HUD 文件。')
+                    summary = tr('转换完成：{value0}；{value1:d} 个目标模型，{value2:d} 个目标 WAV，{value3:d} 个材质/HUD 文件。',
+                                 value0=result.output_path, value1=len(result.compiled_models),
+                                 value2=len(result.converted_audio_files), value3=len(result.converted_material_files))
                     if result.l4n_published:
-                        summary += f' L4N 音频包：{result.l4n_output_path}；{len(result.l4n_audio_files)} 个 L4N WAV。'
+                        summary += tr(' L4N 音频包：{value0}；{value1:d} 个 L4N WAV。', value0=result.l4n_output_path, value1=len(result.l4n_audio_files))
                     elif options.l4n_enabled:
-                        summary += ' 没有过剩音频，仅生成主 VPK。'
+                        summary += tr(' 没有过剩音频，仅生成主 VPK。')
                 elif result.unsupported_view_model:summary=result.error
-                elif result.cancelled:summary='转换已取消。'+result.error
-                else:summary='转换失败：'+result.error
-                if result.work_dir:summary += ' 临时文件：'+str(result.work_dir)
-                elif result.success:summary += ' 临时文件已清理。'
+                elif result.cancelled:summary=tr('转换已取消。')+result.error
+                else:summary=tr('转换失败：')+result.error
+                if result.work_dir:summary += tr(' 临时文件：')+str(result.work_dir)
+                elif result.success:summary += tr(' 临时文件已清理。')
                 if result.warnings:
-                    summary += f' {len(dict.fromkeys(result.warnings))} 项提示，详情见高级日志。'
+                    summary += tr(' {value0:d} 项提示，详情见高级日志。', value0=len(dict.fromkeys(result.warnings)))
                 self._signals.done.emit(summary)
             except Exception as error:
-                self._signals.done.emit('转换失败：'+exception_text(error))
+                self._signals.done.emit(tr('转换失败：')+exception_text(error))
         self._start_weapon_worker(page,work,tr('武器转模'))
 
     def _start_weapon_worker(self,page,work,status,*,scan_request=None):
@@ -1924,13 +2018,13 @@ class MainWindow(FluentWindow):
                 release_preview_resources(bundle)
                 if self._cancel_event.is_set():
                     if scan_request is not None:
-                        self._signals.weapon_scan_outcome.emit((scan_request,None,'解析已取消。'))
-                    self._signals.done.emit('准备已取消。');return
+                        self._signals.weapon_scan_outcome.emit((scan_request,None,tr('解析已取消。')))
+                    self._signals.done.emit(tr('准备已取消。'));return
                 work()
             except Exception as error:
                 if scan_request is not None:
                     self._signals.weapon_scan_outcome.emit((scan_request,None,exception_text(error)))
-                self._signals.done.emit('预览资源卸载失败：'+exception_text(error))
+                self._signals.done.emit(tr('预览资源卸载失败：')+exception_text(error))
         self._start_worker(page,prepared_work,status)
 
     def _ensure_action_correction_page(self):
@@ -1956,9 +2050,9 @@ class MainWindow(FluentWindow):
                 release_preview_resources(bundle)
             except Exception as error:
                 self._signals.correction_failed.emit(exception_text(error))
-                self._signals.done.emit('预览资源卸载失败：'+exception_text(error));return
+                self._signals.done.emit(tr('预览资源卸载失败：')+exception_text(error));return
             self._signals.correction_preview_cleared.emit()
-            self._signals.done.emit('预览资源已清空。')
+            self._signals.done.emit(tr('预览资源已清空。'))
         self._start_worker(page,work,tr('清空动作预览'))
         # Disposal must finish once detached; it cannot restore a half-cleared preview.
         page.cancel_button.hide()
@@ -1993,14 +2087,14 @@ class MainWindow(FluentWindow):
                     payload=load_preview_assets(session,cancelled=self._cancel_event.is_set)
                 from ..action_compare import with_original_assets
                 payload=with_original_assets(payload,cancelled=self._cancel_event.is_set)
-                if self._cancel_event.is_set():raise InterruptedError('预览载入已取消。')
+                if self._cancel_event.is_set():raise InterruptedError(tr('预览载入已取消。'))
                 self._signals.correction_loaded.emit(payload)
-                self._signals.done.emit('动作预览已恢复。')
+                self._signals.done.emit(tr('动作预览已恢复。'))
             except Exception as error:
                 # A partially read model must not survive a cancelled restore.
                 session._preview_models.clear()
                 self._signals.correction_failed.emit(exception_text(error))
-                self._signals.done.emit('动作预览恢复失败：'+exception_text(error))
+                self._signals.done.emit(tr('动作预览恢复失败：')+exception_text(error))
         self._start_worker(page,work,tr('恢复动作预览'))
 
     def choose_action_model(self):
@@ -2025,10 +2119,10 @@ class MainWindow(FluentWindow):
                 payload=session.load_preview_assets(cancelled=self._cancel_event.is_set)
                 from ..action_compare import with_original_assets
                 payload=with_original_assets(payload,cancelled=self._cancel_event.is_set)
-                if self._cancel_event.is_set():raise InterruptedError('模型载入已取消。')
-                self._signals.correction_loaded.emit(payload);self._signals.done.emit('V 模已载入；保存时准备可编辑动作源。')
+                if self._cancel_event.is_set():raise InterruptedError(tr('模型载入已取消。'))
+                self._signals.correction_loaded.emit(payload);self._signals.done.emit(tr('V 模已载入；保存时准备可编辑动作源。'))
             except Exception as error:
-                self._signals.correction_failed.emit(exception_text(error));self._signals.done.emit('V 模载入失败：'+exception_text(error))
+                self._signals.correction_failed.emit(exception_text(error));self._signals.done.emit(tr('V 模载入失败：')+exception_text(error))
         self._start_worker(page,work,tr('载入待矫正 V 模'))
 
     def open_action_correction(self, conversion_page):
@@ -2059,12 +2153,12 @@ class MainWindow(FluentWindow):
                 else:payload=load_preview_assets(session,cancelled=self._cancel_event.is_set)
                 from ..action_compare import with_original_assets
                 payload=with_original_assets(payload,cancelled=self._cancel_event.is_set)
-                if self._cancel_event.is_set():raise InterruptedError('预览载入已取消。')
+                if self._cancel_event.is_set():raise InterruptedError(tr('预览载入已取消。'))
                 self._signals.correction_loaded.emit(payload)
-                self._signals.done.emit('成品动作预览已载入。')
+                self._signals.done.emit(tr('成品动作预览已载入。'))
             except Exception as error:
                 self._signals.correction_failed.emit(exception_text(error))
-                self._signals.done.emit('动作矫正载入失败：'+exception_text(error))
+                self._signals.done.emit(tr('动作矫正载入失败：')+exception_text(error))
         self._start_worker(page,work,tr('载入成品动作预览'))
 
     def _on_correction_loaded(self,payload):
@@ -2076,7 +2170,7 @@ class MainWindow(FluentWindow):
         page=self.action_correction_page
         if page is None:return
         page.log_card.append(message)
-        page.status_label.setText(display_text(message))
+        page.status_label.setText(message)
 
     def _on_correction_save_finished(self,outcome):
         status,path=outcome
@@ -2108,7 +2202,7 @@ class MainWindow(FluentWindow):
                 cancelled=isinstance(error,InterruptedError)
                 self._signals.correction_save_finished.emit(('cancelled' if cancelled else 'failed',None))
                 self._signals.correction_failed.emit(exception_text(error))
-                self._signals.done.emit(('动作矫正保存已取消：' if cancelled else '动作矫正保存失败：')+exception_text(error))
+                self._signals.done.emit((tr('动作矫正保存已取消：') if cancelled else tr('动作矫正保存失败：'))+exception_text(error))
                 return
             path=getattr(saved,'path',None) or getattr(session,'output_path',None) or output_dir
             self._signals.correction_save_finished.emit(('success',path))
@@ -2123,11 +2217,11 @@ class MainWindow(FluentWindow):
                 from ..action_compare import with_original_assets
                 payload=with_original_assets(payload)
                 self._signals.correction_loaded.emit(payload)
-                self._signals.done.emit('动作矫正已保存，编译模型及必要伴随文件已导出：'+str(path)
-                                       if standalone else '动作矫正已保存，成品 QC 和 VPK 已更新。')
+                self._signals.done.emit(tr('动作矫正已保存，编译模型及必要伴随文件已导出：')+str(path)
+                                       if standalone else tr('动作矫正已保存，成品 QC 和 VPK 已更新。'))
             except Exception as error:
-                self._signals.correction_failed.emit('成品已保存，预览刷新失败：'+exception_text(error))
-                self._signals.done.emit('成品已保存；请重新进入以刷新预览。')
+                self._signals.correction_failed.emit(tr('成品已保存，预览刷新失败：')+exception_text(error))
+                self._signals.done.emit(tr('成品已保存；请重新进入以刷新预览。'))
         self._start_worker(page,work,tr('保存动作矫正'))
 
     def _leave_correction_draft(self):
@@ -2289,7 +2383,7 @@ class MainWindow(FluentWindow):
 
             for index, mdl_path in enumerate(targets, start=1):
                 if self._cancel_event.is_set():
-                    signals.log.emit("已取消。")
+                    signals.log.emit(tr('已取消。'))
                     break
                 signals.log.emit(f"[{index}/{len(targets)}] {os.path.basename(mdl_path)}")
 
@@ -2307,21 +2401,21 @@ class MainWindow(FluentWindow):
                     decompiler = MdlDecompiler(options)
                     result = decompiler.decompile(mdl_path, output_path, progress=emit)
                 except Exception as error:  # noqa: BLE001
-                    signals.log.emit(f"    错误: {exception_text(error)}")
+                    signals.log.emit(tr('    错误: {error}', error=exception_text(error)))
                     failed += 1
                     continue
                 for warning in result.warnings:
-                    signals.log.emit(f"    警告: {warning}")
+                    signals.log.emit(tr('    警告: {warning}', warning=warning))
                 for error in result.errors:
-                    signals.log.emit(f"    错误: {error}")
+                    signals.log.emit(tr('    错误: {error}', error=error))
                 if result.success:
                     succeeded += 1
                     signals.log.emit(
-                        f"    已写入 {len(result.written_files)} 个文件到 {output_path}"
+                        tr('    已写入 {value0:d} 个文件到 {value1}', value0=len(result.written_files), value1=output_path)
                     )
                 else:
                     failed += 1
-            signals.done.emit(f"完成。成功 {succeeded} 个，失败 {failed} 个。")
+            signals.done.emit(tr('完成。成功 {value0:d} 个，失败 {value1:d} 个。', value0=succeeded, value1=failed))
         return work
 
     def _work_one_click(self, targets, options, exe_path, game_path):
@@ -2330,7 +2424,7 @@ class MainWindow(FluentWindow):
             succeeded = failed = 0
             for index, mdl_path in enumerate(targets, start=1):
                 if self._cancel_event.is_set():
-                    signals.log.emit("已取消。")
+                    signals.log.emit(tr('已取消。'))
                     break
                 signals.log.emit(f"[{index}/{len(targets)}] {os.path.basename(mdl_path)}")
                 outcome = run_one_click(
@@ -2344,7 +2438,7 @@ class MainWindow(FluentWindow):
                     succeeded += 1
                 else:
                     failed += 1
-            signals.done.emit(f"完成。成功 {succeeded} 个，失败 {failed} 个。")
+            signals.done.emit(tr('完成。成功 {value0:d} 个，失败 {value1:d} 个。', value0=succeeded, value1=failed))
         return work
 
     # worker -> UI (queued)

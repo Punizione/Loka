@@ -60,7 +60,7 @@ from .mdl_data import (
     SourceMdlFileData49,
 )
 from .reader import BinaryReader, SEEK_BEGIN
-from .vectors import SourceQuaternion, SourceVector
+from .vectors import SourceQuaternion, SourceVector, dot
 
 __all__ = [
     # -- quantization helpers ------------------------------------------------
@@ -656,6 +656,70 @@ def euler_angles_to_quaternion(angle_vector: SourceVector) -> SourceQuaternion:
     )
 
 
+def stored_quaternion(rotation: SourceVector) -> SourceQuaternion:
+    """Convert MDL roll/pitch/yaw slots using the engine's pitch/yaw/roll API."""
+    # Use the stored slots in (y, z, x) order for delta = base^-1 * full.
+    return euler_angles_to_quaternion(SourceVector(rotation.y, rotation.z, rotation.x))
+
+
+def _rigid_pose_to_bone(bone):
+    """Read the three rows and translation of a finite right-handed isometry."""
+    columns = [getattr(bone, f'poseToBoneColumn{i}', None) for i in range(4)]
+    if any(c is None for c in columns):
+        return None
+    axes = [(c.x, c.y, c.z) for c in columns]
+    if not all(math.isfinite(x) for col in axes for x in col):
+        return None
+    if any(abs(dot(axes[i], axes[j]) - int(i == j)) > 1e-5
+           for i in range(3) for j in range(i + 1)):
+        return None
+    if dot(SourceVector(*axes[0]).cross_product(SourceVector(*axes[1])).as_tuple(), axes[2]) <= 0:
+        return None
+    return tuple(zip(*axes[:3])), axes[3]
+
+
+def local_bind_poses(bones):
+    """Resolve reference poses without modifying the animation compression bases."""
+    matrices = [_rigid_pose_to_bone(b) for b in bones]
+    identity = ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.))
+    for i, bone in enumerate(bones):
+        stored_pos = getattr(bone, 'position', None) or SourceVector()
+        stored_rot = getattr(bone, 'rotation', None) or SourceVector()
+        parent = getattr(bone, 'parentBoneIndex', -1)
+        if parent == -1:
+            parent_matrix = identity, (0., 0., 0.)
+        else:
+            parent_matrix = matrices[parent] if 0 <= parent < len(bones) and parent != i else None
+        if matrices[i] is None or parent_matrix is None:
+            yield stored_pos, stored_rot
+            continue
+
+        # L = parent.worldToBone * inverse(child.worldToBone).
+        child_rows, child_t = matrices[i]
+        parent_rows, parent_t = parent_matrix
+        rows = [tuple(dot(p, c) for c in child_rows) for p in parent_rows]
+        pos = SourceVector(*(t - dot(row, child_t) for t, row in zip(parent_t, rows)))
+        # RadianEuler = Rz(z) Ry(y) Rx(x). Near gimbal lock only the
+        # combined roll/yaw is observable.
+        cy = math.hypot(rows[0][0], rows[1][0])
+        yaw = math.atan2(rows[1][0], rows[0][0]) if cy > 1e-8 else 0.
+        # Remove yaw first. This keeps roll/yaw coupled even if float32
+        # roundoff dominates the first column near a vertical bind axis.
+        sz, cz = math.sin(yaw), math.cos(yaw)
+        roll = math.atan2(sz * rows[0][2] - cz * rows[1][2],
+                          cz * rows[1][1] - sz * rows[0][1])
+        rot = SourceVector(roll, math.atan2(-rows[2][0], cy), yaw)
+        # Compare orientations (including equivalent Euler representations),
+        # retaining the original floating point values and their formatting.
+        if (math.dist((stored_pos.x, stored_pos.y, stored_pos.z), pos.as_tuple()) <= .001
+                and all(math.isfinite(v) for v in (stored_rot.x, stored_rot.y, stored_rot.z))):
+            similarity = dot(stored_quaternion(stored_rot).as_tuple(), stored_quaternion(rot).as_tuple())
+            if abs(similarity) >= math.cos(.0001 / 2):
+                yield stored_pos, stored_rot
+                continue
+        yield pos, rot
+
+
 def eul_from_hmatrix(
     matrix: list[list[float]],
     i: int,
@@ -861,6 +925,16 @@ class SourceMdlAnimation:
         self.theRot48bits: Optional[SourceQuaternion48bits] = None
         self.theRot64bits: Optional[SourceQuaternion64bits] = None
         self.thePos: Optional[SourceVector48bits] = None
+
+
+def playable_animation_sections(frame_count, step):
+    """Yield (table index, playable frames, last) for Source's section layout."""
+    if not step or frame_count <= step:
+        yield 0, frame_count, True
+        return
+    for index in range((frame_count - 2) // step + 1):
+        yield index, min(step, frame_count - 1 - index * step), False
+    yield frame_count // step + 1, 1, True
 
 
 class SourceMdlAnimationSection:
@@ -1650,8 +1724,9 @@ class _AnimationReaderBase:
                     an_animation_desc.theSections is not None
                     and len(an_animation_desc.theSections) > 0
                 ):
-                    section_count = len(an_animation_desc.theSections)
-                    for section_index in range(section_count):
+                    for section_index, section_frame_count, last in playable_animation_sections(
+                        an_animation_desc.frameCount, an_animation_desc.sectionFrameCount
+                    ):
                         section = an_animation_desc.theSections[section_index]
                         if section.animBlock == 0:
                             # NOTE: weird, but it fits a few oddball models (such as
@@ -1662,26 +1737,12 @@ class _AnimationReaderBase:
                                 - an_animation_desc.theSections[0].animOffset
                             )
 
-                            if section_index < section_count - 2:
-                                section_frame_count = an_animation_desc.sectionFrameCount
-                            else:
-                                # NOTE: due to the weird sectionCount calculation in
-                                # studiomdl this line is hit twice, i.e. there are two
-                                # "last" sections; the final one is likely bogus data.
-                                section_frame_count = an_animation_desc.frameCount - (
-                                    (section_count - 2) * an_animation_desc.sectionFrameCount
-                                )
-
                             self.read_animation_frames(
                                 anim_input_file_stream_position + adjusted_anim_offset,
                                 an_animation_desc,
                                 section_frame_count,
                                 section_index,
-                                (section_index >= section_count - 2)
-                                or (
-                                    an_animation_desc.frameCount
-                                    == (section_index + 1) * an_animation_desc.sectionFrameCount
-                                ),
+                                last,
                             )
                 elif an_animation_desc.animBlock == 0:
                     section_index = 0
@@ -2770,21 +2831,11 @@ class SourceAniFile49(_AnimationReaderBase):
                     an_animation_desc.theSections is not None
                     and len(an_animation_desc.theSections) > 0
                 ):
-                    section_count = len(an_animation_desc.theSections)
-
-                    for section_index in range(section_count):
+                    for section_index, section_frame_count, last in playable_animation_sections(
+                        an_animation_desc.frameCount, an_animation_desc.sectionFrameCount
+                    ):
                         section = an_animation_desc.theSections[section_index]
                         if section.animBlock > 0:
-                            if section_index < section_count - 2:
-                                section_frame_count = an_animation_desc.sectionFrameCount
-                            else:
-                                # NOTE: due to the weird sectionCount calculation in
-                                # studiomdl this line is hit twice, i.e. there are two
-                                # "last" sections; the final one is likely bogus data.
-                                section_frame_count = an_animation_desc.frameCount - (
-                                    (section_count - 2) * an_animation_desc.sectionFrameCount
-                                )
-
                             anim_block_input_file_stream_position = real.theAnimBlocks[
                                 section.animBlock
                             ].dataStart
@@ -2793,11 +2844,7 @@ class SourceAniFile49(_AnimationReaderBase):
                                 an_animation_desc,
                                 section_frame_count,
                                 section_index,
-                                (section_index >= section_count - 2)
-                                or (
-                                    an_animation_desc.frameCount
-                                    == (section_index + 1) * an_animation_desc.sectionFrameCount
-                                ),
+                                last,
                             )
                 elif an_animation_desc.animBlock > 0:
                     section_index = 0

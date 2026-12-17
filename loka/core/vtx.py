@@ -5,6 +5,7 @@ from __future__ import annotations
 import struct
 from bisect import bisect_right
 
+from ..i18n import tr
 from .constants import (
     MAX_NUM_BONES_PER_VERT,
     SOURCE_STRIP_GROUP_DELTA_FIXED,
@@ -57,8 +58,8 @@ class _VtxInputValidator:
 
     def fail(self, field, position, detail):
         raise VtxValidationError(
-            f"VTX 结构无效: {self.reader.path or '<buffer>'}: "
-            f"{field}（字段偏移 {position} / 0x{position:X}）: {detail}",
+            tr('VTX 结构无效: {0}: {1}（字段偏移 {2} / 0x{3}）: {4}',
+               self.reader.path or '<buffer>', field, position, format(position, 'X'), detail),
             field=field,offset=position,
         )
 
@@ -70,31 +71,31 @@ class _VtxInputValidator:
         if offset_position is None:
             offset_position = count_position + 4
         if count < 0:
-            self.fail(field, count_position, f"数量 {count} 不能为负数")
+            self.fail(field, count_position, tr('数量 {0} 不能为负数', count))
         if not count:
             return range(0)
         start = base + offset
         if offset == 0 or start < self.base + 36 or start > self.reader.length:
-            self.fail(offset_field, offset_position, f"相对偏移 {offset} 指向无效位置 {start}")
+            self.fail(offset_field, offset_position, tr('相对偏移 {0} 指向无效位置 {1}', offset, start))
         if count > (self.reader.length - start) // size:
             self.fail(field, count_position,
-                      f"数量 {count} × 记录大小 {size} 超出文件边界（表位置 {start}，文件大小 {self.reader.length}）")
+                      tr('数量 {0} × 记录大小 {1} 超出文件边界（表位置 {2}，文件大小 {3}）', count, size, start, self.reader.length))
         self.records += count
         if self.records > self.MAX_RECORDS or len(self.intervals) >= self.MAX_TABLES:
-            self.fail(field, count_position, "超过 VTX 解析总工作预算")
+            self.fail(field, count_position, tr("超过 VTX 解析总工作预算"))
         self.intervals.append((start, start + count * size, field, count_position))
         return range(start, start + count * size, size)
 
     def same(self, actual, expected, field, position):
         if actual != expected:
-            self.fail(field, position, f"数量 {actual} 与关联 MDL/VVD 的 {expected} 不一致")
+            self.fail(field, position, tr('数量 {0} 与关联 MDL/VVD 的 {1} 不一致', actual, expected))
 
     def header(self):
         data = self.data
         if data.version not in (6, 7):
-            self.fail('version', self.base, f"不支持的版本 {data.version}")
+            self.fail('version', self.base, tr('不支持的版本 {0}', data.version))
         if not 0 <= data.lodCount <= 8 or (data.bodyPartCount and data.lodCount == 0):
-            self.fail('lodCount', self.base + 20, f"LOD 数量 {data.lodCount} 无效")
+            self.fail('lodCount', self.base + 20, tr('LOD 数量 {0} 无效', data.lodCount))
         self.table(self.base, data.bodyPartCount, data.bodyPartOffset, 8,
                    'bodyPartCount', self.base + 28)
         if data.materialReplacementListOffset:
@@ -106,7 +107,7 @@ class _VtxInputValidator:
         if self.vvd is not None:
             self.same(data.checksum, self.vvd.checksum, 'checksum', self.base + 16)
             if data.lodCount > self.vvd.lodCount:
-                self.fail('lodCount', self.base + 20, "超过关联 VVD 的 LOD 数量")
+                self.fail('lodCount', self.base + 20, tr("超过关联 VVD 的 LOD 数量"))
 
     def validate(self, extra):
         self.header()
@@ -149,16 +150,17 @@ class _VtxInputValidator:
                             for vertex in vertices:
                                 original, = self.unpack('<H', vertex + 4)
                                 if mdl_mesh is not None and original >= mdl_mesh.vertexCount:
-                                    self.fail('originalMeshVertexIndex', vertex + 4, "超过关联 MDL mesh 顶点数量")
+                                    self.fail('originalMeshVertexIndex', vertex + 4, tr("超过关联 MDL mesh 顶点数量"))
                                 if self.vvd is not None and mdl_model is not None and mdl_mesh is not None:
                                     # MDL model vertexOffset is a byte offset into 48-byte VVD vertices.
                                     absolute = mdl_model.vertexOffset // 48 + mdl_mesh.vertexIndexStart + original
                                     if not 0 <= absolute < self.vvd.lodVertexCount[0]:
-                                        self.fail('originalMeshVertexIndex', vertex + 4, "超过关联 VVD 顶点数量")
+                                        self.fail('originalMeshVertexIndex', vertex + 4, tr("超过关联 VVD 顶点数量"))
                             for index in indexes:
                                 value, = self.unpack('<H', index)
                                 if value >= vc:
-                                    self.fail('vertexIndex', index, f"索引 {value} 超过 strip group 顶点数量 {vc}")
+                                    self.fail('vertexIndex', index, tr('索引 {0} 超过 strip group 顶点数量 {1}',
+                                                                       value, vc))
                             for strip in strips:
                                 sic, sio, svc, svo, bones, flags, changes, change_offset = self.unpack('<4ihBii', strip)
                                 for value, name, field_offset in (
@@ -167,25 +169,26 @@ class _VtxInputValidator:
                                     (bones, 'boneCount', 16),
                                 ):
                                     if value < 0:
-                                        self.fail(name, strip + field_offset, f"strip 字段值 {value} 不能为负数")
+                                        self.fail(name, strip + field_offset, tr('strip 字段值 {0} 不能为负数',
+                                                                                 value))
                                 if sio > ic or sic > ic - sio:
-                                    self.fail('indexCount', strip, "strip 的索引范围越界")
+                                    self.fail('indexCount', strip, tr("strip 的索引范围越界"))
                                 if svo > vc or svc > vc - svo:
-                                    self.fail('vertexCount', strip + 8, "strip 的顶点范围越界")
+                                    self.fail('vertexCount', strip + 8, tr("strip 的顶点范围越界"))
                                 self.table(strip, changes, change_offset, 8, 'boneStateChangeCount', strip + 19)
         self.materials()
         tables = sorted(self.intervals)
         previous_end = self.base + 36
         for start, end, field, position in tables:
             if start < previous_end:
-                self.fail(field, position, f"数据表在位置 {start} 与其他表重叠")
+                self.fail(field, position, tr('数据表在位置 {0} 与其他表重叠', start))
             previous_end = end
         starts = [table[0] for table in tables]
         for start, end, position in self.names:
             index = bisect_right(starts, start)
             if ((index and tables[index - 1][1] > start)
                     or (index < len(tables) and tables[index][0] < end)):
-                self.fail('nameOffset', position, "材质名称与数据表重叠")
+                self.fail('nameOffset', position, tr("材质名称与数据表重叠"))
 
     def materials(self):
         data = self.data
@@ -198,9 +201,9 @@ class _VtxInputValidator:
                 index, name_offset = self.unpack('<hi', replacement)
                 name = replacement + name_offset
                 if not name_offset or not self.base + 36 <= name < self.reader.length:
-                    self.fail('nameOffset', replacement + 2, f"字符串偏移 {name_offset} 无效")
+                    self.fail('nameOffset', replacement + 2, tr('字符串偏移 {0} 无效', name_offset))
                 if self.mdl is not None and not 0 <= index < self.mdl.textureCount:
-                    self.fail('materialIndex', replacement, f"材质索引 {index} 超出关联 MDL")
+                    self.fail('materialIndex', replacement, tr('材质索引 {0} 超出关联 MDL', index))
                 # Scan bounded chunks, so long/shared strings also consume a budget.
                 cursor = name
                 while cursor < self.reader.length:
@@ -210,13 +213,13 @@ class _VtxInputValidator:
                     consumed = terminator + 1 if terminator >= 0 else size
                     self.strings += consumed
                     if self.strings > self.MAX_STRING_BYTES:
-                        self.fail('nameOffset', replacement + 2, "超过 VTX 字符串总工作预算")
+                        self.fail('nameOffset', replacement + 2, tr("超过 VTX 字符串总工作预算"))
                     if terminator >= 0:
                         self.names.append((name, cursor + consumed, replacement + 2))
                         break
                     cursor += size
                 else:
-                    self.fail('nameOffset', replacement + 2, "材质名称缺少 NUL 结束符")
+                    self.fail('nameOffset', replacement + 2, tr("材质名称缺少 NUL 结束符"))
 
 
 class SourceVtxFile07:
@@ -249,7 +252,7 @@ class SourceVtxFile07:
         try:
             candidate_error=self._validate_layouts(mdl_data,vvd_data)
             if candidate_error is not None:
-                raise VtxValidationError(str(error)+'；MDL 引导恢复未通过: '+str(candidate_error),
+                raise VtxValidationError(tr('{0}；MDL 引导恢复未通过: {1}', error, candidate_error),
                                          field=candidate_error.field,offset=candidate_error.offset)
         except BaseException:
             self.theVtxFileData.bodyPartCount=original
@@ -310,7 +313,7 @@ class SourceVtxFile07:
         reader = self.theInputFileReader
         data = self.theVtxFileData
         if reader.length - reader.position < 36:
-            _VtxInputValidator(self).fail('header', reader.position, "文件头不足 36 字节")
+            _VtxInputValidator(self).fail('header', reader.position, tr("文件头不足 36 字节"))
 
         data.version = reader.read_int32()
         data.vertexCacheSize = reader.read_int32()

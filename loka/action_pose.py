@@ -10,6 +10,7 @@ import math
 import weakref
 from functools import lru_cache
 
+from .core.ani import local_bind_poses
 from .core.vectors import SourceVector
 from .core.writers.animation import calc_animation, _stored_euler_to_quaternion
 
@@ -186,7 +187,10 @@ class PoseEvaluator:
         self.reload_previews = {}
         self.qc_bases = {}
         self._sequence_indexes = {id(s):i for i,s in enumerate(self.sequences)}
-        self.bind = tuple((vec(b.position), euler(b.rotation)) for b in self.bones)
+        self._animation_defaults = tuple((vec(b.position), euler(b.rotation)) for b in self.bones)
+        # Arm bone merge uses the mesh bind space. Runtime channel defaults
+        # (including untracked bones) come from the stored MDL compression base.
+        self.bind = tuple((vec(p), euler(r)) for p, r in local_bind_poses(self.bones))
         self.zero = tuple(((0., 0., 0.), IDENTITY_Q) for _ in self.bones)
         owner=weakref.ref(self)
         @lru_cache(maxsize=256)
@@ -260,7 +264,7 @@ class PoseEvaluator:
     def _decode_frame(self, index, frame):
         a = self._animation(index)
         if a.flags & 32:
-            return self.zero if a.flags & 4 else self.bind
+            return self.zero if a.flags & 4 else self._animation_defaults
         section, local = 0, frame
         if a.sectionFrameCount:
             if a.frameCount > a.sectionFrameCount and frame == a.frameCount-1:
@@ -288,7 +292,7 @@ class PoseEvaluator:
         flags = block.theBoneFlags
         if len(flags) != len(self.bones):
             raise ValueError('Incomplete frame-animation bone table')
-        pose = list(self.zero if a.flags & 4 else self.bind)
+        pose = list(self.zero if a.flags & 4 else self._animation_defaults)
         for i, flag in enumerate(flags):
             p, q = pose[i]
             if block.theBoneConstantInfos:
@@ -418,7 +422,7 @@ class PoseEvaluator:
         if s.flags & 1 and (frame < 0 or frame > length):
             cycle = (frame/length) % 1.
         playback=self._playback_sequence(index,cycle)
-        base = self._delta_base(playback) if playback.flags & 4 else self.bind
+        base = self._delta_base(playback) if playback.flags & 4 else self._animation_defaults
         pose = self._accumulate(base, index, cycle, 1., ())
         return self._apply_ik(pose)
 
@@ -436,7 +440,7 @@ class PoseEvaluator:
         if selected is not None:
             index, cycle = selected
             self.warn('Delta sequences use the preceding selected absolute idle; gameplay layer weights may differ.')
-            return self._accumulate(self.bind, index, cycle, 1., ())
+            return self._accumulate(self._animation_defaults, index, cycle, 1., ())
         declared=self.qc_bases.get(self._sequence_indexes.get(id(s)))
         if declared is not None:
             return self._decode(*declared)
@@ -462,7 +466,7 @@ class PoseEvaluator:
                 selected, selected_sequence = min(candidates, key=priority)
                 if selected_sequence.theActivityName.upper().partition('_VM_')[0] != domain:
                     self.warn('No absolute idle in the requested Activity domain; another compiled idle is used.')
-                base = self._accumulate(self.bind, selected, 0., 1., ())
+                base = self._accumulate(self._animation_defaults, selected, 0., 1., ())
                 self.warn('Delta sequences use an absolute idle at frame 0; gameplay-selected base/layer weights may differ.')
             else:
                 self.warn('No absolute idle available for delta sequence; bind pose is used as base.')
@@ -482,7 +486,7 @@ class PoseEvaluator:
 
     def _continuous_pose(self, entries):
         """Build a playlist locally, leaving its ordered IK requests unsolved."""
-        pose = self.bind
+        pose = self._animation_defaults
         for ordinal, (index, cycle, weight, selected) in enumerate(entries):
             sequence = self.checked_sequence(index)
             if not math.isfinite(cycle) or not math.isfinite(weight) or not 0 <= weight <= 1:

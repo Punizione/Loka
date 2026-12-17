@@ -1,6 +1,7 @@
 """Load preview assets in a worker, following compiled material search paths."""
 from dataclasses import replace
 
+from .i18n import tr
 from .action_materials import MaterialResolver, PreviewMaterial
 from .action_preview import PreviewModel
 from .vpk import safe_archive_path
@@ -19,12 +20,13 @@ def resolve_model_material(resolver,name,search_directories):
             material=resolver.resolve(candidate)
             return replace(material,warnings=tuple(dict.fromkeys([*warnings,*material.warnings])))
         except (ValueError,OSError) as error:warnings.append(str(error))
-    return PreviewMaterial(name,warnings=tuple(warnings+[f'未找到模型材质: {name}；搜索目录: '+', '.join(directories)]))
+    warnings.append(tr('未找到模型材质: {0}；搜索目录: {1}', name, ', '.join(directories)))
+    return PreviewMaterial(name, warnings=tuple(warnings))
 
 
 def load_preview_assets(session, *, cancelled=None, reload_models=False):
     def check():
-        if cancelled and cancelled():raise InterruptedError('动作矫正预览载入已取消。')
+        if cancelled and cancelled():raise InterruptedError(tr('动作矫正预览载入已取消。'))
     check();session.check_unchanged()
     if reload_models:session._preview_models.clear()
     resolver=MaterialResolver(session.pack_dir,session.options.game_path)
